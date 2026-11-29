@@ -15,6 +15,6 @@ pub fn MainLayout() -> Element {
                 li { Link { to: Route::ApiMockPage {}, active_class: "menu-active", "API Mock" } }
             }
         }
-        main { class: "mx-auto flex max-w-5xl flex-col gap-5 px-6 py-8", Outlet::<Route> {} }
+        main { class: "mx-auto flex max-w-2xl flex-col gap-5 px-6 py-8", Outlet::<Route> {} }
     }
 }
