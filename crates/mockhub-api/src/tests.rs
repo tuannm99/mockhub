@@ -327,3 +327,248 @@ async fn the_web_guard_wants_basic_auth_and_refuses_cross_site_writes() {
         );
     }
 }
+
+#[tokio::test]
+async fn faults_and_records_are_validated_over_rest() {
+    let (app, _) = app().await;
+    let bad = [
+        (
+            "/v1/dns/records",
+            json!({"name":"a.test","type":"A","value":"1.2.3.4","ttl":4294967295u64}),
+        ),
+        (
+            "/v1/dns/records",
+            json!({"name":"a.test","type":"ANY","value":"x"}),
+        ),
+        ("/v1/dns/faults", json!({"name":"a.test","action":"delay"})),
+        (
+            "/v1/dns/faults",
+            json!({"name":"a.test","action":"servfail","delayMs":5}),
+        ),
+        (
+            "/v1/dns/faults",
+            json!({"name":"a.test","action":"servfail","rate":0}),
+        ),
+        (
+            "/v1/dns/faults",
+            json!({"name":"a.test","action":"servfail","rate":101}),
+        ),
+    ];
+    for (uri, body) in bad {
+        let (status, got) = call(&app, "POST", uri, Some(body.clone())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body} -> {got}");
+        assert_eq!(got["error"]["code"], "invalid");
+    }
+
+    let ok = json!({"name":"a.test","action":"servfail","rate":40});
+    let (status, made) = call(&app, "POST", "/v1/dns/faults", Some(ok.clone())).await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    assert_eq!(made["data"]["rate"], 40);
+    let (status, again) = call(&app, "POST", "/v1/dns/faults", Some(ok)).await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "a second fault for the same name: {again}"
+    );
+
+    let rec = json!({"name":"a.test","type":"A","value":"1.2.3.4"});
+    assert_eq!(
+        call(&app, "POST", "/v1/dns/records", Some(rec.clone()))
+            .await
+            .0,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        call(&app, "POST", "/v1/dns/records", Some(rec)).await.0,
+        StatusCode::BAD_REQUEST
+    );
+}
+
+#[tokio::test]
+async fn attachments_are_listed_downloaded_safely_and_a_mail_can_be_deleted() {
+    let (app, storage) = app().await;
+    let raw = "To: bob@mock.test\r\nSubject: files\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n\
+--b\r\nContent-Type: text/plain\r\n\r\nhi\r\n\
+--b\r\nContent-Type: text/csv; name=\"r.csv\"\r\nContent-Disposition: attachment; filename=\"r.csv\"\r\nContent-Transfer-Encoding: base64\r\n\r\nYSxiCjEsMgo=\r\n\
+--b--\r\n";
+    let mail = NewMail {
+        from: "app@mock.test".into(),
+        to: vec!["bob@mock.test".into()],
+        raw: raw.into(),
+        ..Default::default()
+    };
+    let id = storage.save_mail(mail, 500).await.unwrap().id;
+
+    let (status, one) = call(&app, "GET", &format!("/v1/mail/messages/{id}"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(one["data"]["attachments"][0]["filename"], "r.csv");
+    let (_, list) = call(
+        &app,
+        "GET",
+        &format!("/v1/mail/messages/{id}/attachments"),
+        None,
+    )
+    .await;
+    assert_eq!(list["data"][0]["size"], 8);
+
+    let request = Request::builder()
+        .uri(format!("/v1/mail/messages/{id}/attachments/0"))
+        .body(Body::empty())
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let h = response.headers().clone();
+    assert_eq!(h["content-disposition"], "attachment; filename=\"r.csv\"");
+    assert_eq!(h["x-content-type-options"], "nosniff");
+    assert_eq!(h["content-security-policy"], "sandbox");
+    let body = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+    assert_eq!(&body[..], b"a,b\n1,2\n");
+
+    assert_eq!(
+        call(
+            &app,
+            "GET",
+            &format!("/v1/mail/messages/{id}/attachments/5"),
+            None
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        call(&app, "DELETE", &format!("/v1/mail/messages/{id}"), None)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        call(&app, "DELETE", &format!("/v1/mail/messages/{id}"), None)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        call(
+            &app,
+            "GET",
+            &format!("/v1/mail/messages/{id}/attachments"),
+            None
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn stubs_are_validated_listed_reset_and_the_logs_read_over_rest() {
+    let (app, storage) = app().await;
+    for bad in [
+        json!({"request": {"method": "FETCH"}}),
+        json!({"responses": [{"status": 42}]}),
+        json!({"nope": 1}),
+    ] {
+        let (status, got) = call(&app, "POST", "/v1/stubs", Some(bad.clone())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad} -> {got}");
+    }
+    let stub = json!({"name": "ping", "request": {"path": {"type": "exact", "value": "/ping"}}, "responses": [{"body": "pong"}]});
+    let (status, made) = call(&app, "POST", "/v1/stubs", Some(stub)).await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    let id = made["data"]["id"].as_i64().unwrap();
+    assert_eq!(made["data"]["hits"], 0);
+    assert_eq!(
+        call(&app, "GET", "/v1/stubs", None).await.1["data"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    storage.hit_stub(id).await.unwrap();
+    assert_eq!(
+        call(&app, "GET", "/v1/stubs", None).await.1["data"][0]["hits"],
+        1
+    );
+    assert_eq!(
+        call(&app, "POST", "/v1/stubs/reset-hits", None).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        call(&app, "GET", "/v1/stubs", None).await.1["data"][0]["hits"],
+        0
+    );
+
+    assert_eq!(
+        call(&app, "GET", "/v1/http/requests?limit=0", None).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        call(&app, "GET", "/v1/http/requests?limit=5", None).await.0,
+        StatusCode::OK
+    );
+    storage
+        .save_sms(
+            mockhub_core::domain::sms::NewSms {
+                to: "+84900000001".into(),
+                from: "x".into(),
+                body: "hi".into(),
+            },
+            10,
+        )
+        .await
+        .unwrap();
+    let (_, sms) = call(&app, "GET", "/v1/sms/messages", None).await;
+    assert_eq!(sms["data"][0]["body"], "hi");
+    let sms_id = sms["data"][0]["id"].as_i64().unwrap();
+    assert_eq!(
+        call(&app, "DELETE", &format!("/v1/sms/messages/{sms_id}"), None)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        call(&app, "DELETE", &format!("/v1/sms/messages/{sms_id}"), None)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+
+    assert_eq!(
+        call(&app, "DELETE", &format!("/v1/stubs/{id}"), None)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        call(&app, "DELETE", &format!("/v1/stubs/{id}"), None)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    call(&app, "POST", "/v1/stubs", Some(json!({}))).await;
+    assert_eq!(
+        call(&app, "DELETE", "/v1/reset", None).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert!(
+        call(&app, "GET", "/v1/stubs", None).await.1["data"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn formerr_and_notimp_faults_answer_with_their_rcode() {
+    let (app, _) = app().await;
+    for (action, rcode) in [("formerr", 1), ("notimp", 4)] {
+        let name = format!("{action}.test");
+        let body = json!({"name": name, "action": action});
+        assert_eq!(
+            call(&app, "POST", "/v1/dns/faults", Some(body)).await.0,
+            StatusCode::CREATED
+        );
+        let (_, got) = call(&app, "GET", &format!("/resolve?name={name}&type=A"), None).await;
+        assert_eq!(got["Status"], rcode, "{action}: {got}");
+    }
+}

@@ -3,6 +3,23 @@ use serde::{Deserialize, Serialize};
 /// TTL của record không khai TTL.
 pub const DEFAULT_TTL: u32 = 60;
 
+/// TTL lớn nhất hợp lệ (RFC 2181: 2^31 - 1).
+pub const MAX_TTL: u32 = 2_147_483_647;
+
+/// Fault `delay` chậm nhất được, tính bằng mili giây.
+pub const MAX_DELAY_MS: u64 = 60_000;
+
+/// Số record và số fault tối đa một instance giữ.
+pub const MAX_RECORDS: usize = 10_000;
+pub const MAX_FAULTS: usize = 1_000;
+
+/// Fault áp cho mọi truy vấn khớp, khi không khai tỉ lệ.
+pub const DEFAULT_RATE: u8 = 100;
+
+fn default_rate() -> u8 {
+    DEFAULT_RATE
+}
+
 /// Một DNS record mock đã lưu.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DnsRecord {
@@ -34,6 +51,10 @@ pub enum FaultAction {
     Servfail,
     Refused,
     Nxdomain,
+    /// `FORMERR`: server báo không hiểu câu hỏi.
+    Formerr,
+    /// `NOTIMP`: server không hỗ trợ loại truy vấn này.
+    Notimp,
     /// Không trả lời, client tự timeout.
     Timeout,
     /// Trả lời bình thường sau `delay_ms`.
@@ -46,6 +67,8 @@ impl FaultAction {
             Self::Servfail => "servfail",
             Self::Refused => "refused",
             Self::Nxdomain => "nxdomain",
+            Self::Formerr => "formerr",
+            Self::Notimp => "notimp",
             Self::Timeout => "timeout",
             Self::Delay => "delay",
         }
@@ -56,6 +79,8 @@ impl FaultAction {
             Self::Servfail,
             Self::Refused,
             Self::Nxdomain,
+            Self::Formerr,
+            Self::Notimp,
             Self::Timeout,
             Self::Delay,
         ]
@@ -74,6 +99,9 @@ pub struct DnsFault {
     pub action: FaultAction,
     #[serde(rename = "delayMs")]
     pub delay_ms: u64,
+    /// Phần trăm truy vấn khớp bị áp lỗi (1 đến 100); dưới 100 là lỗi chập chờn.
+    #[serde(default = "default_rate")]
+    pub rate: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -84,6 +112,8 @@ pub struct NewDnsFault {
     pub action: FaultAction,
     #[serde(default, rename = "delayMs", alias = "delay_ms")]
     pub delay_ms: u64,
+    #[serde(default = "default_rate")]
+    pub rate: u8,
 }
 
 /// Một truy vấn DNS đã trả lời (hoặc đã bỏ qua).

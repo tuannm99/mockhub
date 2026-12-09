@@ -7,7 +7,9 @@
 use async_trait::async_trait;
 use mockhub_core::domain::{
     dns::{DnsFault, DnsQuery, DnsRecord, NewDnsFault, NewDnsQuery, NewDnsRecord},
+    http::{NewRecordedRequest, NewStub, RecordedRequest, Stub},
     mail::{Mail, MailboxEntry, NewMail},
+    sms::{NewSms, Sms},
 };
 
 use crate::error::Result;
@@ -40,6 +42,8 @@ pub trait MailRepo: Send + Sync {
     async fn list_mails(&self, recipient: Option<&str>, limit: u32) -> Result<Vec<Mail>>;
     async fn get_mail(&self, id: i64) -> Result<Option<Mail>>;
     async fn clear_mails(&self) -> Result<()>;
+    /// `true` nếu có thư bị xoá, `false` nếu `id` không tồn tại (không phải lỗi).
+    async fn delete_mail(&self, id: i64) -> Result<bool>;
     /// Nguyên văn đúng từng byte (`Mail::raw` đã đổi sang UTF-8, có thể mất mát).
     async fn get_mail_raw(&self, id: i64) -> Result<Option<Vec<u8>>>;
     /// `id` mà thư kế tiếp sẽ nhận (IMAP `UIDNEXT`).
@@ -69,13 +73,56 @@ pub trait DnsQueryRepo: Send + Sync {
     async fn clear_dns_queries(&self) -> Result<()>;
 }
 
+#[async_trait]
+pub trait HttpStubRepo: Send + Sync {
+    /// Thứ tự thử: priority giảm dần, rồi id giảm dần (stub mới hơn thắng).
+    async fn list_stubs(&self) -> Result<Vec<Stub>>;
+    async fn create_stub(&self, new: NewStub) -> Result<Stub>;
+    /// Thay nội dung stub, đưa bộ đếm về 0; `None` nếu `id` không tồn tại.
+    async fn update_stub(&self, id: i64, new: NewStub) -> Result<Option<Stub>>;
+    async fn delete_stub(&self, id: i64) -> Result<bool>;
+    async fn clear_stubs(&self) -> Result<()>;
+    /// Tăng `hits` của stub và trả giá trị **trước** khi tăng (0 cho lần đầu); `None` nếu stub đã bị xoá.
+    async fn hit_stub(&self, id: i64) -> Result<Option<u64>>;
+    /// Đưa mọi bộ đếm về 0 (chạy lại một kịch bản mà giữ stub).
+    async fn reset_stub_hits(&self) -> Result<()>;
+    /// Ghi request rồi bỏ cái cũ nhất vượt quá `keep`.
+    async fn record_request(&self, new: NewRecordedRequest, keep: u32) -> Result<RecordedRequest>;
+    /// Mới nhất trước.
+    async fn list_requests(&self, limit: u32) -> Result<Vec<RecordedRequest>>;
+    async fn clear_requests(&self) -> Result<()>;
+}
+
+#[async_trait]
+pub trait SmsRepo: Send + Sync {
+    async fn save_sms(&self, new: NewSms, keep: u32) -> Result<Sms>;
+    /// Mới nhất trước.
+    async fn list_sms(&self, limit: u32) -> Result<Vec<Sms>>;
+    async fn delete_sms(&self, id: i64) -> Result<bool>;
+    async fn clear_sms(&self) -> Result<()>;
+}
+
 /// Gộp mọi repo lại thành một đối tượng để truyền đi: `Arc<dyn Storage>`.
 /// Có blanket impl, nên backend chỉ cần implement từng `XxxRepo`.
 pub trait Storage:
-    DnsRecordRepo + DnsFaultRepo + DnsQueryRepo + MailRepo + MailboxRepo + 'static
+    DnsRecordRepo
+    + DnsFaultRepo
+    + DnsQueryRepo
+    + MailRepo
+    + MailboxRepo
+    + HttpStubRepo
+    + SmsRepo
+    + 'static
 {
 }
 impl<T> Storage for T where
-    T: DnsRecordRepo + DnsFaultRepo + DnsQueryRepo + MailRepo + MailboxRepo + 'static
+    T: DnsRecordRepo
+        + DnsFaultRepo
+        + DnsQueryRepo
+        + MailRepo
+        + MailboxRepo
+        + HttpStubRepo
+        + SmsRepo
+        + 'static
 {
 }

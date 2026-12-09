@@ -6,6 +6,7 @@
 //! được khi SSR, rồi tự làm mới), ghi thì gọi trực tiếp trong event handler.
 //! Khi có admin token, mọi route ở đây nằm sau HTTP Basic của `mockhub web`.
 use dioxus::prelude::*;
+use dioxus_fullstack::{get, post};
 use serde::{Deserialize, Serialize};
 
 /// Cổng đang cấu hình; `0` = tắt hoặc không biết (`dx serve`).
@@ -17,6 +18,7 @@ pub struct Ports {
     pub dns: u16,
     pub api: u16,
     pub sms: u16,
+    pub http: u16,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -25,6 +27,8 @@ pub struct Overview {
     pub mails: usize,
     pub dns_records: usize,
     pub dns_faults: usize,
+    pub sms: usize,
+    pub stubs: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -44,6 +48,8 @@ pub struct DnsFault {
     pub kind: String,
     pub action: String,
     pub delay_ms: u64,
+    /// Phần trăm truy vấn khớp bị áp lỗi.
+    pub rate: u8,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -76,6 +82,8 @@ pub struct MailRow {
     pub subject: String,
     pub snippet: String,
     pub read: bool,
+    /// Số file đính kèm.
+    pub attachments: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -93,6 +101,58 @@ pub struct MailDetail {
     pub headers: String,
     /// Link `http(s)` trong thư, không lặp.
     pub links: Vec<String>,
+    pub attachments: Vec<AttachmentRow>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AttachmentRow {
+    pub index: usize,
+    pub filename: String,
+    pub content_type: String,
+    pub size: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StubRow {
+    pub id: i64,
+    pub name: String,
+    pub priority: i32,
+    /// `POST /orders/{id}`: điều kiện khớp, viết gọn.
+    pub when: String,
+    pub responses: usize,
+    pub enabled: bool,
+    pub hits: u64,
+    pub has_callback: bool,
+    /// Toàn bộ stub dạng JSON, để xem và sao chép.
+    pub json: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RequestRow {
+    pub id: i64,
+    pub time: String,
+    pub method: String,
+    pub url: String,
+    pub headers: String,
+    pub body: String,
+    pub stub_id: Option<i64>,
+    pub status: u16,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HttpDashboard {
+    pub stubs: Vec<StubRow>,
+    /// Mới nhất trước, tối đa 100.
+    pub requests: Vec<RequestRow>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SmsRow {
+    pub id: i64,
+    pub received_at: String,
+    pub to: String,
+    pub from: String,
+    pub body: String,
 }
 
 #[get("/api/overview")]
@@ -103,6 +163,8 @@ pub async fn overview() -> Result<Overview> {
         mails: storage.list_mailbox("*").await?.len(),
         dns_records: storage.list_dns_records().await?.len(),
         dns_faults: storage.list_dns_faults().await?.len(),
+        sms: storage.list_sms(u32::MAX).await?.len(),
+        stubs: storage.list_stubs().await?.len(),
     })
 }
 
@@ -169,6 +231,7 @@ pub async fn add_dns_fault(
     kind: String,
     action: String,
     delay_ms: u64,
+    rate: u8,
 ) -> Result<()> {
     use mockhub_core::domain::dns::{FaultAction, NewDnsFault};
     let action = FaultAction::parse(&action)
@@ -178,9 +241,11 @@ pub async fn add_dns_fault(
         kind: Some(kind),
         action,
         delay_ms,
+        rate,
     };
-    let new = mockhub_dns::records::prepare_fault(new)?;
-    crate::server::storage()?.create_dns_fault(new).await?;
+    let storage = crate::server::storage()?;
+    let new = mockhub_dns::records::prepare_fault(new, &storage.list_dns_faults().await?)?;
+    storage.create_dns_fault(new).await?;
     Ok(())
 }
 
@@ -257,6 +322,7 @@ pub async fn list_mails(filter: String) -> Result<Vec<MailRow>> {
                     .take(90)
                     .collect(),
                 read: read.contains(&m.id),
+                attachments: mockhub_mail::mime::attachments(m.raw.as_bytes()).len(),
             })
         })
         .collect())
@@ -283,7 +349,17 @@ pub async fn open_mail(id: i64) -> Result<Option<MailDetail>> {
     } else {
         &m.text
     };
+    let attachments = mockhub_mail::mime::attachments(m.raw.as_bytes())
+        .into_iter()
+        .map(|a| AttachmentRow {
+            index: a.index,
+            filename: a.filename,
+            content_type: a.content_type,
+            size: a.size,
+        })
+        .collect();
     Ok(Some(MailDetail {
+        attachments,
         links: crate::links::find(linked),
         headers,
         id: m.id,
@@ -297,6 +373,163 @@ pub async fn open_mail(id: i64) -> Result<Option<MailDetail>> {
         html: m.html,
         raw: m.raw,
     }))
+}
+
+/// `false`: thư đã không còn (xoá ở nơi khác).
+#[post("/api/mail/delete")]
+pub async fn delete_mail(id: i64) -> Result<bool> {
+    Ok(crate::server::storage()?.delete_mail(id).await?)
+}
+
+#[get("/api/http")]
+pub async fn http_dashboard() -> Result<HttpDashboard> {
+    let storage = crate::server::storage()?;
+    let stubs = storage
+        .list_stubs()
+        .await?
+        .into_iter()
+        .map(|s| {
+            let m = &s.spec.request;
+            let path = m
+                .path
+                .as_ref()
+                .map_or_else(|| "*".to_owned(), |p| p.value.clone());
+            StubRow {
+                id: s.id,
+                name: s.spec.name.clone(),
+                priority: s.spec.priority,
+                when: format!("{} {path}", m.method.as_deref().unwrap_or("*")),
+                responses: s.spec.responses.len(),
+                enabled: s.spec.enabled,
+                hits: s.hits,
+                has_callback: s.spec.callback.is_some(),
+                json: serde_json::to_string_pretty(&s.spec).unwrap_or_default(),
+            }
+        })
+        .collect();
+    let requests = storage
+        .list_requests(100)
+        .await?
+        .into_iter()
+        .map(|r| RequestRow {
+            id: r.id,
+            time: r.time,
+            method: r.method,
+            url: r.url,
+            headers: r
+                .headers
+                .iter()
+                .map(|(k, v)| format!("{k}: {v}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            body: r.body,
+            stub_id: r.stub_id,
+            status: r.status,
+        })
+        .collect();
+    Ok(HttpDashboard { stubs, requests })
+}
+
+/// `json`: một stub (xem form trên trang). Cùng bộ kiểm tra với REST.
+#[post("/api/http/stubs")]
+pub async fn add_stub(json: String) -> Result<()> {
+    let spec: mockhub_core::domain::http::NewStub =
+        serde_json::from_str(&json).map_err(|e| std::io::Error::other(format!("JSON sai: {e}")))?;
+    let spec = mockhub_http::validate::validate(spec)?;
+    let storage = crate::server::storage()?;
+    if storage.list_stubs().await?.len() >= mockhub_http::validate::MAX_STUBS {
+        return Err(std::io::Error::other("đã đủ số stub tối đa, xoá bớt trước khi thêm").into());
+    }
+    storage.create_stub(spec).await?;
+    Ok(())
+}
+
+/// Thay stub `id` bằng `json` (đưa bộ đếm về 0). Cùng bộ kiểm tra với thêm mới.
+#[post("/api/http/stubs/update")]
+pub async fn update_stub(id: i64, json: String) -> Result<()> {
+    let spec: mockhub_core::domain::http::NewStub =
+        serde_json::from_str(&json).map_err(|e| std::io::Error::other(format!("JSON sai: {e}")))?;
+    let spec = mockhub_http::validate::validate(spec)?;
+    if crate::server::storage()?
+        .update_stub(id, spec)
+        .await?
+        .is_none()
+    {
+        return Err(std::io::Error::other("stub không còn nữa").into());
+    }
+    Ok(())
+}
+
+/// Bật hoặc tắt một stub, giữ nguyên vị trí trong chuỗi response.
+#[post("/api/http/stubs/enable")]
+pub async fn set_stub_enabled(id: i64, enabled: bool) -> Result<()> {
+    let storage = crate::server::storage()?;
+    let Some(stub) = storage.list_stubs().await?.into_iter().find(|s| s.id == id) else {
+        return Err(std::io::Error::other("stub không còn nữa").into());
+    };
+    let hits = stub.hits;
+    let mut spec = stub.spec;
+    spec.enabled = enabled;
+    storage.update_stub(id, spec).await?;
+    // `update_stub` đưa bộ đếm về 0; bật/tắt không nên làm mất vị trí trong chuỗi response.
+    for _ in 0..hits {
+        storage.hit_stub(id).await?;
+    }
+    Ok(())
+}
+
+#[post("/api/http/stubs/delete")]
+pub async fn delete_stub(id: i64) -> Result<()> {
+    crate::server::storage()?.delete_stub(id).await?;
+    Ok(())
+}
+
+#[post("/api/http/stubs/reset-hits")]
+pub async fn reset_stub_hits() -> Result<()> {
+    crate::server::storage()?.reset_stub_hits().await?;
+    Ok(())
+}
+
+#[post("/api/http/clear")]
+pub async fn clear_http() -> Result<()> {
+    let storage = crate::server::storage()?;
+    storage.clear_stubs().await?;
+    storage.clear_requests().await?;
+    Ok(())
+}
+
+#[post("/api/http/requests/clear")]
+pub async fn clear_http_requests() -> Result<()> {
+    crate::server::storage()?.clear_requests().await?;
+    Ok(())
+}
+
+#[get("/api/sms")]
+pub async fn list_sms() -> Result<Vec<SmsRow>> {
+    Ok(crate::server::storage()?
+        .list_sms(200)
+        .await?
+        .into_iter()
+        .map(|m| SmsRow {
+            id: m.id,
+            received_at: m.received_at,
+            to: m.to,
+            from: m.from,
+            body: m.body,
+        })
+        .collect())
+}
+
+#[post("/api/sms/delete")]
+pub async fn delete_sms(id: i64) -> Result<()> {
+    crate::server::storage()?.delete_sms(id).await?;
+    Ok(())
+}
+
+#[post("/api/sms/clear")]
+pub async fn clear_sms() -> Result<()> {
+    crate::server::storage()?.clear_sms().await?;
+    Ok(())
 }
 
 #[post("/api/mail/clear")]
@@ -327,6 +560,7 @@ impl From<mockhub_core::domain::dns::DnsFault> for DnsFault {
             kind: f.kind.unwrap_or_default(),
             action: f.action.as_str().to_owned(),
             delay_ms: f.delay_ms,
+            rate: f.rate,
         }
     }
 }

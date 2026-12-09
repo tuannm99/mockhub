@@ -25,10 +25,11 @@ WORKDIR /app
 COPY --from=builder /app/target/release/mockhub /usr/local/bin/mockhub
 COPY --from=builder /app/target/dx/mockhub-web/release/web/public ./public
 COPY config ./config
+RUN apt-get update && apt-get install -y --no-install-recommends wget ca-certificates && rm -rf /var/lib/apt/lists/*
 USER mockhub
 
-# web | smtp | imap | pop3 | sms | api | dns(udp, tcp)
-EXPOSE 8686 2525 1143 1110 8081 8053 5353/udp 5353/tcp
+# web | smtp | imap | pop3 | sms | api | http mock | dns(udp, tcp)
+EXPOSE 8686 2525 1143 1110 8081 8053 8082 5353/udp 5353/tcp
 # SQLite nằm ở /data (mount volume để giữ dữ liệu giữa các lần chạy)
 VOLUME /data
 ENV MOCKHUB__SERVER__HOST=0.0.0.0 \

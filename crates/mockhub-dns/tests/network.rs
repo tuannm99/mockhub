@@ -58,6 +58,7 @@ async fn answers_over_udp_and_tcp_and_truncates_what_does_not_fit() {
             kind: None,
             action,
             delay_ms: 0,
+            rate: 100,
         };
         storage.create_dns_fault(fault).await.unwrap();
     }

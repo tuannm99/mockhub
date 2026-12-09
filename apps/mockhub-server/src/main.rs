@@ -29,6 +29,8 @@ enum Cmd {
     Mail,
     Dns,
     Sms,
+    /// HTTP mock (stub kiểu WireMock)
+    Http,
     /// REST `/v1/...` và DoH JSON `/resolve`
     Api,
 }
@@ -87,7 +89,7 @@ async fn run(public_dir: Option<PathBuf>) -> anyhow::Result<()> {
         match public_dir {
             Some(dir) => {
                 tracing::info!("web assets: {}", dir.display());
-                tasks.spawn(web(cfg.clone(), engine.clone()));
+                tasks.spawn(web(cfg.clone(), engine.clone(), dir));
             }
             // `all` vẫn chạy mail/dns/sms khi chưa build client; `web` thì báo lỗi rõ ràng.
             None if all => tracing::warn!("bỏ qua web: không thấy client build. {WEB_HINT}"),
@@ -115,7 +117,15 @@ async fn run(public_dir: Option<PathBuf>) -> anyhow::Result<()> {
     }
     if (all && cfg.sms.enabled) || matches!(cmd, Cmd::Sms) {
         let cfg = cfg.clone();
-        tasks.spawn(async move { Ok(mockhub_sms::run(&cfg.server.host, &cfg.sms).await?) });
+        let storage = storage.clone();
+        tasks
+            .spawn(async move { Ok(mockhub_sms::run(&cfg.server.host, &cfg.sms, storage).await?) });
+    }
+    if (all && cfg.http_mock.enabled) || matches!(cmd, Cmd::Http) {
+        let (cfg, storage) = (cfg.clone(), storage.clone());
+        tasks.spawn(async move {
+            Ok(mockhub_http::run(&cfg.server.host, &cfg.http_mock, storage).await?)
+        });
     }
 
     // Một service chết thì dừng cả process (để container restart).
@@ -131,13 +141,23 @@ async fn run(public_dir: Option<PathBuf>) -> anyhow::Result<()> {
 const WEB_HINT: &str = "Chạy `cd crates/mockhub-web && dx build --release --platform web` \
     hoặc đặt DIOXUS_PUBLIC_PATH tới thư mục public đã build.";
 
-async fn web(cfg: Config, engine: Engine) -> anyhow::Result<()> {
+async fn web(cfg: Config, engine: Engine, public_dir: PathBuf) -> anyhow::Result<()> {
+    let storage = engine.storage.clone();
     mockhub_web::server::init(engine, ports(&cfg));
 
     let addr: SocketAddr = format!("{}:{}", cfg.server.host, cfg.server.port).parse()?;
     // SSR + hydrate: dioxus tự mount static assets (đọc `DIOXUS_PUBLIC_PATH`, mặc định
     // `<thư mục exe>/public`), render HTML phía server và đăng ký các server function (`/api/...`).
-    let mut app: axum::Router = dioxus::server::router(mockhub_web::app::App);
+    let mut app: axum::Router = dioxus::server::router(mockhub_web::app::App)
+        .merge(mockhub_api::mail::attachment_router(storage));
+    // CSR: mọi đường dẫn trang trả cùng một `index.html`, client tự dựng trang. Không SSR nữa.
+    let index = Arc::new(std::fs::read(public_dir.join("index.html")).map_err(|e| {
+        anyhow::anyhow!(
+            "không đọc được {}/index.html: {e}. {WEB_HINT}",
+            public_dir.display()
+        )
+    })?);
+    app = app.layer(axum::middleware::from_fn_with_state(index, spa_shell));
     if let Some(token) = cfg.auth.token() {
         // Bọc cả router: trang, server function lẫn file tĩnh.
         app = app.layer(from_fn_with_state(
@@ -162,5 +182,36 @@ fn ports(cfg: &Config) -> Ports {
         dns: on(cfg.dns.enabled, cfg.dns.port),
         api: on(cfg.api.enabled, cfg.api.port),
         sms: on(cfg.sms.enabled, cfg.sms.port),
+        http: on(cfg.http_mock.enabled, cfg.http_mock.port),
     }
+}
+
+/// Trang (không phải `/api`, file tĩnh hay tải đính kèm) trả `index.html`; còn lại đi tiếp.
+async fn spa_shell(
+    axum::extract::State(index): axum::extract::State<Arc<Vec<u8>>>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::{
+        http::{Method, header},
+        response::IntoResponse,
+    };
+    let path = request.uri().path();
+    let last = path.rsplit('/').next().unwrap_or_default();
+    let page = matches!(*request.method(), Method::GET | Method::HEAD)
+        && !path.starts_with("/api/")
+        && !path.starts_with("/assets/")
+        && !path.starts_with("/mail/")
+        && !last.contains('.');
+    if !page {
+        return next.run(request).await;
+    }
+    (
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        index.as_ref().clone(),
+    )
+        .into_response()
 }

@@ -40,6 +40,43 @@ fn reply(text: &str) -> Next {
     Next::Reply(text.to_owned())
 }
 
+/// Địa chỉ đủ dạng `local@domain`: không khoảng trắng hay ký tự điều khiển, local tối đa 64, cả địa chỉ
+/// tối đa 254 (RFC 5321 §4.5.3). Domain là tên hoặc literal `[ip]`. Không kiểm sâu cú pháp local: một
+/// mock nên nhận thứ app thật gửi, miễn là nó không vô nghĩa.
+pub fn valid_address(address: &str) -> bool {
+    let Some((local, domain)) = address.rsplit_once('@') else {
+        return false;
+    };
+    let clean = |s: &str| {
+        !s.chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '<' | '>'))
+    };
+    if address.len() > 254 || local.is_empty() || local.len() > 64 || !clean(address) {
+        return false;
+    }
+    if let Some(literal) = domain.strip_prefix('[').and_then(|d| d.strip_suffix(']')) {
+        let literal = literal.strip_prefix("IPv6:").unwrap_or(literal);
+        return literal.parse::<std::net::IpAddr>().is_ok();
+    }
+    !domain.is_empty()
+        && domain.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.chars().all(|c| c.is_alphanumeric() || c == '-')
+        })
+}
+
+/// `SIZE=n` trong tham số của `MAIL FROM`, nếu có.
+fn declared_size(arg: &str) -> Option<usize> {
+    arg.split_whitespace().find_map(|p| {
+        p.get(..5)
+            .filter(|k| k.eq_ignore_ascii_case("SIZE="))
+            .and_then(|_| p[5..].parse().ok())
+    })
+}
+
 /// Địa chỉ trong `FROM:<a@b> SIZE=1` / `TO:<a@b>`.
 fn path_arg<'a>(arg: &'a str, prefix: &str) -> Option<&'a str> {
     let head = arg.get(..prefix.len())?;
@@ -57,6 +94,7 @@ impl Session {
     pub fn command(&mut self, line: &str) -> Next {
         let (verb, arg) = line.split_once(' ').unwrap_or((line, ""));
         match verb.to_ascii_uppercase().as_str() {
+            "EHLO" | "HELO" if arg.trim().is_empty() => reply("501 domain required"),
             "EHLO" => {
                 self.reset();
                 Next::Reply(format!(
@@ -79,21 +117,29 @@ impl Session {
                 }
             }
             "MAIL" => match path_arg(arg, "FROM:") {
+                Some(_) if declared_size(arg).is_some_and(|n| n > MAX_MESSAGE_BYTES) => {
+                    reply("552 message size exceeds the limit")
+                }
                 // `<>` (thư trả lại) là hợp lệ.
-                Some(address) => {
+                Some(address) if address.is_empty() || valid_address(address) => {
                     self.reset();
                     self.from = Some(address.to_owned());
                     reply("250 OK")
                 }
+                Some(_) => reply("553 sender address is not valid"),
                 None => reply("501 syntax: MAIL FROM:<address>"),
             },
             "RCPT" => match path_arg(arg, "TO:") {
                 _ if self.from.is_none() => reply("503 need MAIL first"),
                 _ if self.recipients.len() >= MAX_RECIPIENTS => reply("452 too many recipients"),
-                Some(address) if !address.is_empty() => {
+                // `postmaster` không cần domain (RFC 5321 §4.5.1).
+                Some(address)
+                    if valid_address(address) || address.eq_ignore_ascii_case("postmaster") =>
+                {
                     self.recipients.push(address.to_owned());
                     reply("250 OK")
                 }
+                Some(address) if !address.is_empty() => reply("553 recipient address is not valid"),
                 _ => reply("501 syntax: RCPT TO:<address>"),
             },
             "DATA" if self.recipients.is_empty() => reply("503 need RCPT first"),
@@ -304,6 +350,51 @@ mod tests {
             ("a@mock.test".to_owned(), vec!["b@mock.test".to_owned()])
         );
         assert_eq!(s.command("DATA"), reply("503 need RCPT first"));
+    }
+
+    #[test]
+    fn addresses_are_checked() {
+        for good in [
+            "a@mock.test",
+            "first.last+tag@sub.mock.test",
+            "user@[127.0.0.1]",
+            "user@[IPv6:::1]",
+            "ünï@mock.test",
+        ] {
+            assert!(valid_address(good), "{good}");
+        }
+        for bad in [
+            "",
+            "plain",
+            "@mock.test",
+            "a@",
+            "a b@mock.test",
+            "a@mock..test",
+            "a@-mock.test",
+            "a@mock.test-",
+            "a@[nope]",
+            "a<b@mock.test",
+            &format!("{}@mock.test", "x".repeat(65)),
+            &format!("a@{}.test", "x".repeat(64)),
+            &format!("a@{}", "x.".repeat(130)),
+        ] {
+            assert!(!valid_address(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_envelope_refuses_bad_addresses_and_oversize_mail() {
+        let mut s = Session::default();
+        assert!(matches!(s.command("MAIL FROM:<nope>"), Next::Reply(r) if r.starts_with("553")));
+        assert!(matches!(s.command("MAIL FROM:<>"), Next::Reply(r) if r == "250 OK"));
+        assert!(matches!(s.command("RCPT TO:<nope>"), Next::Reply(r) if r.starts_with("553")));
+        assert!(matches!(s.command("RCPT TO:<>"), Next::Reply(r) if r.starts_with("501")));
+        assert!(matches!(s.command("RCPT TO:<Postmaster>"), Next::Reply(r) if r == "250 OK"));
+        let big = format!("MAIL FROM:<a@mock.test> SIZE={}", MAX_MESSAGE_BYTES + 1);
+        assert!(matches!(s.command(&big), Next::Reply(r) if r.starts_with("552")));
+        let fits = format!("MAIL FROM:<a@mock.test> SIZE={MAX_MESSAGE_BYTES}");
+        assert!(matches!(s.command(&fits), Next::Reply(r) if r == "250 OK"));
+        assert!(matches!(s.command("EHLO"), Next::Reply(r) if r.starts_with("501")));
     }
 
     #[test]

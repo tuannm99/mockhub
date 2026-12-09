@@ -22,6 +22,12 @@ port = 5353      # UDP và TCP
 [sms]
 enabled = true
 port = 8081
+capacity = 500   # số tin giữ lại
+
+[http_mock]
+enabled = true
+port = 8082          # app gọi vào đây và nhận response của stub
+log_capacity = 500   # số request giữ trong nhật ký
 
 [api]
 enabled = true

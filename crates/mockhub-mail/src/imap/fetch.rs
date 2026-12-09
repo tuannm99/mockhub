@@ -120,7 +120,10 @@ fn section_data(section: &str, raw: &[u8]) -> Vec<u8> {
     match upper.as_str() {
         "" => raw.to_vec(),
         "HEADER" => head,
-        "TEXT" | "1" => body.to_vec(),
+        "TEXT" => body.to_vec(),
+        _ if super::structure::numbered(section, raw).is_some() => {
+            super::structure::numbered(section, raw).unwrap_or_default()
+        }
         _ if upper.starts_with("HEADER.FIELDS") => {
             let (Some(open), Some(close)) = (section.find('('), section.rfind(')')) else {
                 return head;
@@ -161,6 +164,13 @@ pub fn content_item(out: &mut Vec<u8>, item: &str, mail: &Mail, raw: &[u8]) -> b
         ),
         "ENVELOPE" => {
             out.extend_from_slice(format!("ENVELOPE {}", envelope(mail, &head)).as_bytes())
+        }
+        "BODY" | "BODYSTRUCTURE"
+            if super::structure::bodystructure(raw, upper == "BODYSTRUCTURE").is_some() =>
+        {
+            let described =
+                super::structure::bodystructure(raw, upper == "BODYSTRUCTURE").unwrap_or_default();
+            out.extend_from_slice(format!("{upper} {described}").as_bytes());
         }
         "BODY" | "BODYSTRUCTURE" => {
             let lines = body.iter().filter(|b| **b == b'\n').count();

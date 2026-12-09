@@ -112,9 +112,9 @@ Quy tắc:
 ### 1.6 Trang UI
 
 Copy `DnsPage` làm khuôn:
-- Đọc: `let mut items = use_server_future(api::list_sms)?;` — chạy trên server khi SSR, client hydrate dùng lại kết quả.
-  (Dùng `use_resource` nếu không cần SSR.) Sau khi ghi: `items.restart()`. Trang cần tự làm mới thì dùng
-  `live::use_live` (mẫu: `pages/mail.rs`): `restart()` đưa component về suspend nên trang chớp mỗi lần.
+- Đọc: `let list = live::use_live(api::list_sms);` (mẫu: `pages/sms.rs`). UI là CSR nên hook này không suspend: nó đọc
+  ngay khi trang hiện ra, làm mới mỗi 10 giây, và `list.refresh.call(())` đọc lại tức thì sau khi ghi. Trước khi có dữ
+  liệu đầu tiên (`list.loaded`) trang trả `Loading {}`.
 - Ghi: gọi hàm server trong event handler `async move { api::create_sms(...).await }`.
 - Xử lý đủ 3 trạng thái của `items.read()`: `Some(Ok)`, `Some(Err)`, `None` (đang tải); và danh sách rỗng.
 - Đăng ký route: thêm biến thể vào enum `Route` ở `app.rs`, link ở `layouts/mod.rs`.

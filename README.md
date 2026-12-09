@@ -1,6 +1,6 @@
 # mockhub
 
-Mock hub: mail (SMTP/IMAP/POP3), DNS, SMS for dev/test.
+Mock hub: mail (SMTP/IMAP/POP3), DNS, SMS và HTTP mock cho dev/test.
 
 ## Kiến trúc
 
@@ -12,15 +12,15 @@ một service chết thì cả process dừng để container restart). Mỗi se
 | Crate (`crates/`)  | Vai trò                                                                                                                | Trạng thái                                                              |
 | ------------------ | ---------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
 | `mockhub-core`     | Config (`config/default.toml` + env), lỗi chung, **kiểu domain thuần** (`domain::dns`...), events. Không phụ thuộc DB/HTTP. | Dùng                                                                    |
-| `mockhub-storage`  | **Trait** truy cập dữ liệu (`DnsRecordRepo`, `DnsFaultRepo`, `MailRepo`, gộp thành `Storage`) + backend SQLite + migration. Xem mục "Storage".       | Dùng (DNS record/fault, mail) |
-| `mockhub-web`      | Web UI **và** API của UI: Dioxus fullstack (SSR + hydrate), server function trong `api.rs`. Xem mục "Web UI".           | Dùng                                                                    |
+| `mockhub-storage`  | **Trait** truy cập dữ liệu (`DnsRecordRepo`, `DnsFaultRepo`, `MailRepo`, gộp thành `Storage`) + backend SQLite + migration. Xem mục "Storage".       | Dùng (DNS, mail, stub, SMS) |
+| `mockhub-web`      | Web UI **và** API của UI: Dioxus fullstack, **CSR** (client tự dựng trang; server chỉ phát `index.html`), server function trong `api.rs`. Xem mục "Web UI".           | Dùng                                                                    |
 | `mockhub-mail`     | SMTP (nhận) + IMAP/POP3 (đọc); lưu người nhận To/CC/BCC và nguyên văn. Xem mục "Mail".                              | **Dùng được** |
 | `mockhub-dns` | DNS mock UDP+TCP: record theo cú pháp zone file, CNAME, wildcard, NODATA/NXDOMAIN, tình huống lỗi, forward tùy chọn, log truy vấn. Dùng `hickory-proto`. | **Dùng được** |
-| `mockhub-sms` | SMS mock: nhận tin qua HTTP, xem số + nội dung (không trạng thái giao/webhook). | Khung: bind TCP, trả 501 |
-| `mockhub-http` | HTTP mock kiểu WireMock: khai báo stub, response/độ trễ/lỗi, nhật ký request (ROADMAP Phase 4). | **Chưa tạo** (dự kiến) |
-| `mockhub-api` | REST cho script/test (`/v1/...`), DoH (`/resolve`, `/dns-query`), middleware xác thực. Cổng riêng. UI **không** gọi nó. Xem mục "REST API". | Dùng (DNS, mail) |
+| `mockhub-sms` | SMS mock: nhận tin qua HTTP (JSON hoặc tương thích Twilio), kiểm tra số E.164, giữ `sms.capacity` tin. | **Dùng được** |
+| `mockhub-http` | HTTP mock kiểu WireMock: stub (khớp method/path/query/header/body), chuỗi response, template, độ trễ, `timeout`, callback, nhật ký request. Xem mục "HTTP mock". | **Dùng được** |
+| `mockhub-api` | REST cho script/test (`/v1/...`), DoH (`/resolve`, `/dns-query`), middleware xác thực. Cổng riêng. UI **không** gọi nó. Xem mục "REST API". | Dùng (DNS, mail, stub, SMS) |
 
-`apps/mockhub-server` là điểm lắp ráp: parse CLI (`all|web|mail|dns|sms|api`), nạp config, mở storage một lần, khởi chạy các service.
+`apps/mockhub-server` là điểm lắp ráp: parse CLI (`all|web|mail|dns|sms|http|api`), nạp config, mở storage một lần, khởi chạy các service.
 
 ### Phụ thuộc giữa các crate
 
@@ -42,15 +42,15 @@ Quy tắc: mũi tên chỉ đi xuống. `core` không biết ai; service crate k
 ### Luồng một request (web)
 
 ```
-Trình duyệt ──GET /dns──▶ mockhub web (axum) ──▶ Dioxus SSR: chạy DnsPage trên server
-                                                   └─ server function list_dns_records() gọi thẳng Storage
-                          ◀── HTML đã có dữ liệu + link /app.css + wasm ──
-Trình duyệt tải wasm ──▶ hydrate (gắn event vào HTML có sẵn, không fetch lại dữ liệu lần đầu)
+Trình duyệt ──GET /dns──▶ mockhub web (axum) ──▶ index.html (khung rỗng + link /app.css + wasm), không render trang
+Trình duyệt tải wasm ──▶ chạy App, dựng thanh bên và trang ngay; mỗi trang gọi server function để lấy dữ liệu
 Bấm "Thêm"  ──POST /api/dns/records (JSON)──▶ server function add_dns_record() ──▶ Storage ──▶ SQLite
 ```
 
-- **SSR không thay được API**: SSR chỉ lo lần tải đầu; sau hydrate, thao tác (thêm/xoá) vẫn phải gọi server.
-  Phần đó do **server function** trong `mockhub-web/src/api.rs` đảm nhiệm (Dioxus tự đăng ký route `/api/...`,
+- **CSR thay SSR** (2026-12): trang là công cụ nội bộ sau đăng nhập, không cần SEO hay HTML có sẵn dữ liệu; SSR + hydrate
+  làm trang chớp trắng và lệch DOM khi wasm cũ gặp server mới. Giờ thanh bên không bao giờ biến mất khi đổi trang,
+  trang hiện chỗ chờ đến khi có dữ liệu đầu tiên rồi tự làm mới mỗi 10 giây (tạm dừng khi tab ẩn, đọc ngay khi tab hiện lại).
+- Dữ liệu và thao tác ghi vẫn đi qua **server function** trong `mockhub-web/src/api.rs` (Dioxus tự đăng ký route `/api/...`,
   JSON, type request/response dùng chung hai phía) nên **không cần crate API riêng cho UI**.
 - Mock service (SMTP/IMAP/DNS/SMS) nghe cổng riêng của chúng (xem bảng cổng ở mục "Cấu hình"), không đi qua web.
 - `mockhub-api` chỉ đáng làm khi cần REST công khai ổn định cho bên ngoài; endpoint của UI có thể đổi theo UI nên
@@ -80,11 +80,11 @@ cargo clippy --workspace --all-targets
 cargo fmt --all
 ```
 
-### Web UI (Dioxus fullstack: SSR + hydrate)
+### Web UI (Dioxus fullstack, CSR)
 
 `crates/mockhub-web` là một crate Dioxus 0.7 dùng cho cả hai phía (feature `web` = client wasm,
-`server` = SSR + server functions; `dx` tự chọn). `mockhub web` render HTML sẵn (SSR), client tải wasm
-rồi hydrate và chạy tiếp như CSR. API gọi bằng _server function_ trong `src/api.rs` (`#[get]`/`#[post]`,
+`server` = server functions; `dx` tự chọn). `mockhub web` chỉ phát `index.html` cho mọi đường dẫn trang (không `/api`,
+`/assets`, `/mail/.../attachments` hay file có đuôi); client wasm tự dựng trang. API gọi bằng _server function_ trong `src/api.rs` (`#[get]`/`#[post]`,
 xuất ra `/api/...` JSON, type dùng chung hai phía). Mẫu hoàn chỉnh: trang DNS (`pages/mod.rs`) + `api.rs`.
 
 #### Cần cài gì
@@ -116,9 +116,9 @@ dx serve -p mockhub-web                 # chạy từ gốc repo; nếu dx khôn
 
 - **`dx serve` vs `mockhub-server`**: `dx serve` chỉ chạy web (build lại cả client wasm lẫn server, hot reload).
   `mockhub-server` chạy thêm SMTP/IMAP/DNS/SMS nhưng **chỉ phục vụ client đã `dx build` sẵn**.
-- **Sửa code `mockhub-web` rồi chạy `cargo run -p mockhub-server` mà quên `dx build` lại** thì wasm cũ hydrate lên HTML
-  SSR mới → lệch route/DOM (vd nav biến mất khi chuyển trang). Dev UI cứ dùng `dx serve`; muốn chạy server thật thì
-  `dx build` lại client trước. Lưu ý server ưu tiên thư mục `release` hơn `debug`, bản cũ có thể che bản mới.
+- **Sửa code `mockhub-web` rồi chạy `cargo run -p mockhub-server` mà quên `dx build` lại** thì trình duyệt chạy wasm cũ (và `index.html` cũ,
+  vì server đọc nó lúc khởi động). Dev UI cứ dùng `dx serve`; muốn chạy server thật thì `dx build` lại client rồi khởi
+  động lại server. Lưu ý server ưu tiên thư mục `release` hơn `debug`, bản cũ có thể che bản mới.
 - `dx serve` không qua `mockhub-server` nên tự mở DB: mặc định `data/mockhub.db` ở **gốc repo** (không phụ thuộc cwd),
   override bằng `MOCKHUB__DATABASE__URL`.
 
@@ -126,9 +126,10 @@ Thứ tự tìm client (thư mục `public`): biến `DIOXUS_PUBLIC_PATH` → `<
 `target/dx/mockhub-web/{release,debug}/web/public` (chạy từ gốc repo). Không thấy thì `mockhub all` bỏ qua web
 (mail/dns/sms vẫn chạy) và `mockhub web` báo lỗi kèm hướng dẫn.
 
-Trang đã nối dữ liệu thật: Home (số liệu Mail, DNS), **Mail** (lọc, đã đọc/chưa đọc, HTML trong `iframe sandbox`,
-văn bản, bản gốc, header, link kèm nút sao chép/mở, xoá hết) và **DNS** (record, lỗi giả lập, tra thử, log truy vấn).
-Cả hai tự làm mới mỗi 2 giây (`src/live.rs`). SMS và API Mock còn là dữ liệu mẫu.
+Trang đã nối dữ liệu thật: Home (địa chỉ để cắm app), **Mail** (lọc, đã đọc/chưa đọc, HTML trong `iframe sandbox`,
+văn bản, bản gốc, header, link, file đính kèm tải về được, xoá một thư hoặc xoá hết), **DNS** (record, lỗi giả lập có
+tỉ lệ, tra thử, log truy vấn), **SMS** và **HTTP mock** (thêm stub bằng JSON, nhật ký request). Tất cả tự làm mới
+mỗi 10 giây (`src/live.rs`).
 Dữ liệu đi qua server function trong `api.rs` và lưu qua `mockhub-storage` (xem mục "Storage").
 
 #### Style (Tailwind v4 + DaisyUI v5)
@@ -151,7 +152,7 @@ npm run css:check     # kiểm tra app.css đã khớp code chưa (thoát lỗi 
 - Đổi theme/màu: sửa `themes:` trong `styles/input.css` (xem danh sách theme của DaisyUI) rồi `npm run css`.
   Theme đang bật: `light` (mặc định) và `dark` (theo hệ điều hành).
 - Không dùng macro `asset!()` cho CSS: server build bằng `cargo` không được `dx` xử lý hậu kỳ nên đường dẫn
-  trong HTML SSR sẽ sai. File trong `public/` có đường dẫn cố định (`/app.css`) nên không bị lỗi này.
+  trong HTML sẽ sai. File trong `public/` có đường dẫn cố định (`/app.css`) nên không bị lỗi này.
 
 ### Storage (SQLite, có interface để đổi backend)
 
@@ -190,6 +191,7 @@ Log: `RUST_LOG=debug`.
 | smtp        | 2525          |
 | imap / pop3 | 1143 / 1110 (`0` = tắt) |
 | sms api     | 8081          |
+| http mock   | 8082          |
 | dns         | 5353/udp+tcp  |
 | REST + DoH  | 8053          |
 
@@ -209,11 +211,16 @@ chạy chung thì đặt admin token (mục "Xác thực"); muốn giới hạn 
 | `GET /v1/dns/records` | liệt kê record |
 | `POST /v1/dns/records` | thêm `{name, type, value, ttl?, replace?}`; `replace` thay mọi record cùng tên + loại |
 | `DELETE /v1/dns/records?name=&type=` / `/v1/dns/records/{id}` | xoá |
-| `GET/POST /v1/dns/faults`, `DELETE /v1/dns/faults[/{id}]` | `{name, kind?, action, delayMs?}`; `action`: `servfail`, `refused`, `nxdomain`, `timeout`, `delay` |
+| `GET/POST /v1/dns/faults`, `DELETE /v1/dns/faults[/{id}]` | `{name, kind?, action, delayMs?, rate?}`; `action`: `servfail`, `refused`, `nxdomain`, `formerr`, `notimp`, `timeout`, `delay`; `delay` cần `delayMs` 1-60000, action khác không được có `delayMs`; `rate` 1-100 (% truy vấn bị áp lỗi, mặc định 100); một tên + loại chỉ có một fault |
 | `GET /v1/mail/messages?to=&limit=` | thư, mới nhất trước; `to` khớp mọi người nhận (cả CC/BCC) |
 | `GET /v1/mail/messages/latest?to=` / `/{id}` | một thư (`404` khi chưa có) |
 | `DELETE /v1/mail/messages` | xoá thư |
-| `DELETE /v1/reset` | xoá record, fault, log truy vấn và thư |
+| `GET /v1/mail/messages/{id}/attachments`, `/attachments/{index}` | liệt kê / tải file đính kèm (luôn `attachment`, `nosniff`, CSP `sandbox`) |
+| `DELETE /v1/mail/messages/{id}` | xoá một thư |
+| `GET/POST /v1/stubs`, `DELETE /v1/stubs[/{id}]`, `POST /v1/stubs/reset-hits` | stub của HTTP mock (mục dưới) |
+| `GET/DELETE /v1/http/requests?limit=` | nhật ký request tới cổng HTTP mock |
+| `GET/DELETE /v1/sms/messages?limit=`, `DELETE /v1/sms/messages/{id}` | SMS đã nhận |
+| `DELETE /v1/reset` | xoá record, fault, log truy vấn, thư, stub, nhật ký request và SMS |
 
 ```sh
 curl -XPOST localhost:8053/v1/dns/records -H 'content-type: application/json' \
@@ -242,8 +249,8 @@ xoá là trạng thái riêng của từng hộp (lưu trong DB): REST, web UI v
 
 - IMAP4rev1: `CAPABILITY, LOGIN, AUTHENTICATE PLAIN, NAMESPACE, LIST, LSUB, STATUS, SELECT, EXAMINE, FETCH, SEARCH,
   STORE, EXPUNGE, CLOSE, UNSELECT, IDLE` và dạng `UID`. Thư mới báo `EXISTS` ở `NOOP`/`IDLE`. Chỉ có `INBOX`; không
-  `APPEND`/`COPY`; không nhận literal `{n}` từ client; `BODYSTRUCTURE` chỉ là bản text/plain (client dựa vào nó để
-  tải từng phần sẽ không thấy HTML hay file đính kèm; tải cả thư bằng `BODY[]` thì đủ). `UIDVALIDITY` đổi mỗi lần
+  `APPEND`/`COPY`; không nhận literal `{n}` từ client; `BODYSTRUCTURE` và `BODY[1.2]`, `BODY[2.MIME]` đi theo cây MIME thật (multipart lồng
+  nhau, file đính kèm, base64), nên client tải từng phần thấy đủ HTML và file. `UIDVALIDITY` đổi mỗi lần
   khởi động lại, nên client sẽ đồng bộ lại.
 - POP3: `USER, PASS, STAT, LIST, UIDL, RETR, TOP, DELE, RSET, NOOP, CAPA, QUIT` (xoá có hiệu lực khi `QUIT`).
 
@@ -275,3 +282,74 @@ docker build -t mockhub . && docker run --rm -p 8686:8686 -p 2525:2525 -p 1143:1
 
 Container chạy non-root nên dùng cổng cao; muốn cổng chuẩn (25/53/143) thì map ở phía host (`-p 25:2525`).
 Nếu cổng host bị chiếm (vd 1143), đổi vế trái của `-p`.
+
+### Kiểm tra dữ liệu vào
+
+Mọi đường vào (REST, UI, file seed) dùng chung một bộ kiểm tra, và lỗi trả `400 invalid` kèm lý do:
+DNS: TTL tối đa 2147483647, giá trị tối đa 4096 byte, tối đa 10.000 record và 1.000 fault, không nhận record trùng
+hay loại truy vấn (`ANY`, `AXFR`...), label không bắt đầu/kết thúc bằng `-`. SMTP: địa chỉ phải đủ dạng
+`local@domain` (local tối đa 64, cả địa chỉ 254; `<>` và `postmaster` được nhận), `SIZE` vượt 10 MiB bị `552`.
+Config được kiểm lúc khởi động và báo mọi vấn đề một lượt (cổng trùng hoặc bằng 0 giữa các service đang bật,
+`capacity` ngoài 1-100000, `dns.upstream` không phải `ip[:port]`).
+
+### SMS
+
+Cổng `[sms]` (8081). Hai cách gửi, cùng một kho tin (xem ở UI hoặc `GET /v1/sms/messages`):
+
+- JSON: `POST /` với `{"to": "+84901234567", "body": "...", "from": "MyShop"}` (`from` tuỳ chọn, mặc định `mockhub`).
+- Twilio: `POST /2010-04-01/Accounts/{sid}/Messages.json`, form `To`, `From`, `Body`; trả JSON kiểu Twilio
+  (`sid`, `status: "queued"`), lỗi dạng `{code, message, status}` (21211 số sai, 21602 thiếu body). Trỏ `base_url`
+  của SDK Twilio vào đây.
+
+`to` phải là số E.164; `from` là số E.164 hoặc tên 1-11 chữ và số; `body` 1-1600 ký tự. Giữ `sms.capacity` tin mới nhất.
+
+### HTTP mock
+
+Cổng `[http_mock]` (8082). App gọi vào đây; stub quyết định response. Dùng để thay origin, nơi nhận webhook, scanner
+giả hay `/.well-known/...` của một site. Một stub (JSON, thêm bằng UI hoặc `POST /v1/stubs`):
+
+```json
+{
+  "name": "tạo scan",
+  "priority": 0,
+  "request": {
+    "method": "POST",
+    "path": { "type": "template", "value": "/zones/{id}/scans" },
+    "query": { "dry": "false" },
+    "headers": { "x-api-key": "k" },
+    "body": { "contains": "scan", "json": [{ "path": "options.deep", "equals": true }] }
+  },
+  "responses": [
+    { "status": 503 },
+    { "status": 202, "headers": { "x-mock": "1" }, "body": "{\"zone\":\"{{request.path.id}}\"}", "delayMs": 100 }
+  ],
+  "callback": { "url": "http://management-service:3000/internal/x", "method": "POST", "delayMs": 500, "body": "{{request.body}}" }
+}
+```
+
+- **Khớp**: mọi điều kiện đã khai phải đúng; không khai thì khớp tất cả. `path.type`: `exact`, `prefix`, `regex`
+  (khớp cả chuỗi, `(?P<tên>..)` dùng được trong template) hoặc `template` (`{id}` khớp một đoạn, không chứa `/`).
+  Stub có `priority` cao thử trước; bằng nhau thì stub tạo sau thắng.
+- **Chuỗi response**: lần gọi thứ n nhận `responses[n]`, hết thì lặp cái cuối (test retry: 503, 503, 200).
+  `POST /v1/stubs/reset-hits` hoặc nút "Chạy lại chuỗi response" đưa về đầu.
+- **Template** trong `body`, giá trị header và body callback: `{{request.method}}`, `{{request.path}}`,
+  `{{request.path.id}}`, `{{request.query.q}}`, `{{request.header.x-id}}`, `{{request.json.a.b.0}}`, `{{request.body}}`.
+  Khoá không có cho chuỗi rỗng; giá trị không được escape.
+- **Lỗi**: `delayMs` (tối đa 30000) trễ trước khi trả; `"fault": "timeout"` giữ kết nối 30 giây; `"fault": "reset"` gửi nửa body (đúng `Content-Length` đã khai) rồi cắt kết nối, client thấy lỗi giữa chừng.
+- **Callback**: sau khi trả response, mock gọi `url` (http/https) sau `delayMs` (tối đa 60000), timeout 10 giây, không
+  theo redirect; lỗi chỉ được ghi log.
+- **Không khớp**: `404 {"error": {"code": "no_stub", "message": "...stub gần nhất là #3 \"tạo scan\": method khác"}}`.
+- **Nhật ký**: mọi request (kể cả không khớp) được ghi kèm stub khớp và status, giữ `http_mock.log_capacity` dòng,
+  đọc ở UI hoặc `GET /v1/http/requests`. Body request tối đa 1 MiB (`413` nếu quá).
+- **Tắt, sửa, thay**: UI có nút Tắt/Bật, Sửa; REST `PUT /v1/stubs/{id}` thay stub (bộ đếm về 0). Stub tắt (`"enabled": false`) không được thử.
+- **Body nhị phân**: `"bodyBase64"` thay cho `"body"` (không dùng cả hai).
+- Giới hạn: tối đa 1000 stub, 50 response mỗi stub, body response 1 MiB; status 200-599; header `content-length`,
+  `transfer-encoding`, `connection`, `upgrade` do server tự đặt nên không cho khai.
+
+### CI
+
+`.github/workflows/ci.yml`: `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings`,
+`cargo test --workspace`, `npm run css:check` (app.css khớp code) và `docker build`.
+
+Thử một instance đang chạy qua cổng thật (DNS, SMTP, SMS, HTTP mock): `scripts/smoke.sh` (cần curl; đổi địa chỉ bằng
+`API`, `HTTP_MOCK`, `SMS`, `SMTP_PORT`).

@@ -6,7 +6,8 @@ services:
       - "2525:2525"       # smtp
       - "1143:1143"       # imap
       - "1110:1110"       # pop3
-      - "8081:8081"       # sms api
+      - "${MOCKHUB_SMS_HOST_PORT:-8081}:8081"   # sms api (8081 trên host trùng portal của waap: đặt 8083)
+      - "8082:8082"       # http mock
       - "8053:8053"       # REST + DoH
       - "${MOCKHUB_DNS_HOST_PORT:-5353}:5353/udp"   # dns (5353 trên host thường bị mDNS chiếm: đặt 15353)
       - "${MOCKHUB_DNS_HOST_PORT:-5353}:5353/tcp"
@@ -18,6 +19,12 @@ services:
       MOCKHUB__AUTH__ADMIN_TOKEN: ${MOCKHUB_ADMIN_TOKEN:-}
       # Resolver thật cho tên mock không sở hữu (vd 1.1.1.1:53); rỗng = NXDOMAIN.
       MOCKHUB__DNS__UPSTREAM: ${MOCKHUB_DNS_UPSTREAM:-}
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8053/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
     volumes:
       - mockhub-data:/data
 
