@@ -53,7 +53,7 @@ pub fn DnsPage() -> Element {
     let live = use_live(api::dns_dashboard);
     let overview = use_live(api::overview);
     let dns_port = port((overview.data)().map_or(0, |o| o.ports.dns));
-    // Lỗi của thao tác ghi, tách khỏi lỗi tự làm mới để không bị xoá sau 2 giây.
+    // Lỗi của thao tác ghi, tách khỏi lỗi tự làm mới để không bị xoá ở lần làm mới kế.
     let mut failed = use_signal(|| None::<String>);
     let done = use_callback(move |result: Result<()>| match result {
         Ok(()) => {

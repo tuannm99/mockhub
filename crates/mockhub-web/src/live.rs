@@ -3,7 +3,7 @@ use std::{future::Future, rc::Rc};
 
 use dioxus::prelude::*;
 
-const EVERY_MS: u32 = 2000;
+const EVERY_MS: u32 = 10_000;
 
 pub struct Live<T: 'static> {
     pub data: Signal<Option<T>>,
@@ -21,7 +21,7 @@ impl<T> Clone for Live<T> {
 }
 impl<T> Copy for Live<T> {}
 
-/// Đọc ngay khi trang hiện ra, rồi gọi lại mỗi 2 giây. Chạy hoàn toàn ở client (CSR): không suspend,
+/// Đọc ngay khi trang hiện ra, rồi gọi lại mỗi 10 giây, và ngay khi quay lại tab. Chạy hoàn toàn ở client (CSR): không suspend,
 /// nên khung trang và thanh bên không bao giờ biến mất khi đổi trang.
 ///
 /// Làm mới chỉ ghi vào signal khi dữ liệu đổi, để trang không vẽ lại vô ích.
@@ -57,8 +57,14 @@ where
     use_effect(move || {
         refresh.call(());
         spawn(async move {
+            // Chờ hết chu kỳ, hoặc tab hiện lại thì đọc ngay.
             let wait = format!(
-                "await new Promise(r => setTimeout(r, {EVERY_MS})); return !document.hidden;"
+                "await new Promise(r => {{ \
+                    const done = () => {{ clearTimeout(t); document.removeEventListener('visibilitychange', on); r(); }}; \
+                    const on = () => {{ if (!document.hidden) done(); }}; \
+                    const t = setTimeout(done, {EVERY_MS}); \
+                    document.addEventListener('visibilitychange', on); \
+                }}); return !document.hidden;"
             );
             // Tab đang ẩn thì không hỏi server.
             while let Ok(visible) = document::eval(&wait).await {

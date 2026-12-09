@@ -113,7 +113,7 @@ Quy tắc:
 
 Copy `DnsPage` làm khuôn:
 - Đọc: `let list = live::use_live(api::list_sms);` (mẫu: `pages/sms.rs`). UI là CSR nên hook này không suspend: nó đọc
-  ngay khi trang hiện ra, làm mới mỗi 2 giây, và `list.refresh.call(())` đọc lại tức thì sau khi ghi. Trước khi có dữ
+  ngay khi trang hiện ra, làm mới mỗi 10 giây, và `list.refresh.call(())` đọc lại tức thì sau khi ghi. Trước khi có dữ
   liệu đầu tiên (`list.loaded`) trang trả `Loading {}`.
 - Ghi: gọi hàm server trong event handler `async move { api::create_sms(...).await }`.
 - Xử lý đủ 3 trạng thái của `items.read()`: `Some(Ok)`, `Some(Err)`, `None` (đang tải); và danh sách rỗng.

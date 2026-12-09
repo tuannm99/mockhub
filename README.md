@@ -49,7 +49,7 @@ Bấm "Thêm"  ──POST /api/dns/records (JSON)──▶ server function add_d
 
 - **CSR thay SSR** (2026-12): trang là công cụ nội bộ sau đăng nhập, không cần SEO hay HTML có sẵn dữ liệu; SSR + hydrate
   làm trang chớp trắng và lệch DOM khi wasm cũ gặp server mới. Giờ thanh bên không bao giờ biến mất khi đổi trang,
-  trang hiện chỗ chờ đến khi có dữ liệu đầu tiên rồi tự làm mới mỗi 2 giây (tạm dừng khi tab ẩn).
+  trang hiện chỗ chờ đến khi có dữ liệu đầu tiên rồi tự làm mới mỗi 10 giây (tạm dừng khi tab ẩn, đọc ngay khi tab hiện lại).
 - Dữ liệu và thao tác ghi vẫn đi qua **server function** trong `mockhub-web/src/api.rs` (Dioxus tự đăng ký route `/api/...`,
   JSON, type request/response dùng chung hai phía) nên **không cần crate API riêng cho UI**.
 - Mock service (SMTP/IMAP/DNS/SMS) nghe cổng riêng của chúng (xem bảng cổng ở mục "Cấu hình"), không đi qua web.
@@ -129,7 +129,7 @@ Thứ tự tìm client (thư mục `public`): biến `DIOXUS_PUBLIC_PATH` → `<
 Trang đã nối dữ liệu thật: Home (địa chỉ để cắm app), **Mail** (lọc, đã đọc/chưa đọc, HTML trong `iframe sandbox`,
 văn bản, bản gốc, header, link, file đính kèm tải về được, xoá một thư hoặc xoá hết), **DNS** (record, lỗi giả lập có
 tỉ lệ, tra thử, log truy vấn), **SMS** và **HTTP mock** (thêm stub bằng JSON, nhật ký request). Tất cả tự làm mới
-mỗi 2 giây (`src/live.rs`).
+mỗi 10 giây (`src/live.rs`).
 Dữ liệu đi qua server function trong `api.rs` và lưu qua `mockhub-storage` (xem mục "Storage").
 
 #### Style (Tailwind v4 + DaisyUI v5)
