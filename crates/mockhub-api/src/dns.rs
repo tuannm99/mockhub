@@ -166,7 +166,8 @@ async fn list_faults(State(db): Db) -> ApiResult {
 }
 
 async fn add_fault(State(db): Db, parsed: Result<Json<NewDnsFault>, JsonRejection>) -> ApiResult {
-    let fault = records::prepare_fault(body(parsed)?).map_err(ApiError::invalid)?;
+    let fault = records::prepare_fault(body(parsed)?, &db.list_dns_faults().await?)
+        .map_err(ApiError::invalid)?;
     Ok((StatusCode::CREATED, data(db.create_dns_fault(fault).await?)).into_response())
 }
 
@@ -189,7 +190,12 @@ struct Page {
 
 /// Mới nhất trước.
 async fn list_queries(State(db): Db, Query(page): Query<Page>) -> ApiResult {
-    let limit = page.limit.unwrap_or(QUERY_LOG_LIMIT).min(QUERY_LOG_LIMIT);
+    let limit = page.limit.unwrap_or(QUERY_LOG_LIMIT);
+    if !(1..=QUERY_LOG_LIMIT).contains(&limit) {
+        return Err(ApiError::invalid(format!(
+            "limit phải từ 1 đến {QUERY_LOG_LIMIT}, nhận {limit}"
+        )));
+    }
     Ok(data(db.list_dns_queries(limit).await?))
 }
 

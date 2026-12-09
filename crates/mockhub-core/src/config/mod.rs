@@ -15,6 +15,8 @@ pub struct Config {
     pub sms: SmsConfig,
     pub api: ApiConfig,
     #[serde(default)]
+    pub http_mock: HttpMockConfig,
+    #[serde(default)]
     pub auth: AuthConfig,
 }
 
@@ -95,7 +97,51 @@ pub struct ApiConfig {
 pub struct SmsConfig {
     pub enabled: bool,
     pub port: u16,
+    /// Số tin giữ lại; quá số này thì bỏ tin cũ nhất.
+    #[serde(default = "default_sms_capacity")]
+    pub capacity: u32,
 }
+
+fn default_sms_capacity() -> u32 {
+    500
+}
+
+/// HTTP mock kiểu WireMock: app gọi vào cổng này và nhận response đã khai báo (stub).
+#[derive(Debug, Clone, Deserialize)]
+pub struct HttpMockConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_http_mock_port")]
+    pub port: u16,
+    /// Số request giữ trong nhật ký.
+    #[serde(default = "default_http_log_capacity")]
+    pub log_capacity: u32,
+}
+
+impl Default for HttpMockConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            port: default_http_mock_port(),
+            log_capacity: default_http_log_capacity(),
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_http_mock_port() -> u16 {
+    8082
+}
+
+fn default_http_log_capacity() -> u32 {
+    500
+}
+
+/// Số lớn nhất của các `capacity` (để một cấu hình gõ nhầm không nuốt hết đĩa).
+pub const MAX_CAPACITY: u32 = 100_000;
 
 impl Config {
     /// Đọc file TOML, rồi override bằng env `MOCKHUB__<SECTION>__<KEY>`
@@ -106,11 +152,195 @@ impl Config {
             .or_else(|| std::env::var(CONFIG_PATH_ENV).ok())
             .unwrap_or_else(|| DEFAULT_CONFIG_PATH.to_owned());
 
-        let cfg = config::Config::builder()
+        let cfg: Self = config::Config::builder()
             .add_source(config::File::with_name(&path))
             .add_source(config::Environment::with_prefix("MOCKHUB").separator("__"))
             .build()?
             .try_deserialize()?;
+        cfg.validate()?;
         Ok(cfg)
+    }
+
+    /// Mọi vấn đề một lượt, để sửa một lần thay vì chạy-lỗi-sửa nhiều lần.
+    pub fn validate(&self) -> Result<()> {
+        let mut problems = Vec::new();
+        // (tên, cổng) của mọi thứ sẽ bind. IMAP/POP3 bằng 0 là tắt; các cổng khác bằng 0 là sai.
+        let mut ports: Vec<(&str, u16)> = vec![("server.port (web)", self.server.port)];
+        if self.mail.enabled {
+            ports.push(("mail.smtp_port", self.mail.smtp_port));
+            for (name, port) in [
+                ("mail.imap_port", self.mail.imap_port),
+                ("mail.pop3_port", self.mail.pop3_port),
+            ] {
+                if port != 0 {
+                    ports.push((name, port));
+                }
+            }
+        }
+        for (name, enabled, port) in [
+            ("dns.port", self.dns.enabled, self.dns.port),
+            ("sms.port", self.sms.enabled, self.sms.port),
+            ("api.port", self.api.enabled, self.api.port),
+            (
+                "http_mock.port",
+                self.http_mock.enabled,
+                self.http_mock.port,
+            ),
+        ] {
+            if enabled {
+                ports.push((name, port));
+            }
+        }
+        for (i, (name, port)) in ports.iter().enumerate() {
+            if *port == 0 {
+                problems.push(format!("{name} không được là 0"));
+            }
+            if let Some((other, _)) = ports[..i].iter().find(|(_, p)| p == port && *port != 0) {
+                problems.push(format!("{name} và {other} cùng dùng cổng {port}"));
+            }
+        }
+        for (name, capacity) in [
+            ("mail.capacity", self.mail.capacity),
+            ("sms.capacity", self.sms.capacity),
+            ("http_mock.log_capacity", self.http_mock.log_capacity),
+        ] {
+            if !(1..=MAX_CAPACITY).contains(&capacity) {
+                problems.push(format!(
+                    "{name} phải từ 1 đến {MAX_CAPACITY}, nhận {capacity}"
+                ));
+            }
+        }
+        if self.server.host.trim().is_empty() {
+            problems.push("server.host không được để trống".into());
+        }
+        if self.database.url.trim().is_empty() {
+            problems.push("database.url không được để trống".into());
+        }
+        if let Some(upstream) = self
+            .dns
+            .upstream
+            .as_deref()
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+        {
+            let ok = upstream.parse::<std::net::SocketAddr>().is_ok()
+                || upstream.parse::<std::net::IpAddr>().is_ok();
+            if !ok {
+                problems.push(format!(
+                    "dns.upstream phải là `ip` hoặc `ip:port`, nhận {upstream:?}"
+                ));
+            }
+        }
+        if self
+            .auth
+            .admin_token
+            .as_deref()
+            .is_some_and(|t| !t.is_empty() && t.trim() != t)
+        {
+            problems
+                .push("auth.admin_token không được bắt đầu hay kết thúc bằng khoảng trắng".into());
+        }
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(crate::errors::Error::Invalid(problems))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn base() -> Config {
+        Config {
+            server: ServerConfig {
+                host: "0.0.0.0".into(),
+                port: 8686,
+            },
+            database: DatabaseConfig {
+                url: "sqlite::memory:".into(),
+            },
+            mail: MailConfig {
+                enabled: true,
+                smtp_port: 2525,
+                imap_port: 1143,
+                pop3_port: 1110,
+                capacity: 500,
+            },
+            dns: DnsConfig {
+                enabled: true,
+                port: 5353,
+                seed_file: None,
+                upstream: None,
+            },
+            sms: SmsConfig {
+                enabled: true,
+                port: 8081,
+                capacity: 500,
+            },
+            api: ApiConfig {
+                enabled: true,
+                port: 8053,
+            },
+            http_mock: HttpMockConfig::default(),
+            auth: AuthConfig::default(),
+        }
+    }
+
+    fn problems(cfg: &Config) -> Vec<String> {
+        match cfg.validate() {
+            Err(crate::errors::Error::Invalid(p)) => p,
+            other => panic!("expected Invalid, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_default_shape_is_valid() {
+        base().validate().unwrap();
+    }
+
+    #[test]
+    fn two_services_on_one_port_are_named() {
+        let mut cfg = base();
+        cfg.sms.port = 8053;
+        let p = problems(&cfg);
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert!(
+            p[0].contains("sms.port") && p[0].contains("api.port"),
+            "{p:?}"
+        );
+    }
+
+    #[test]
+    fn a_disabled_service_frees_its_port_and_imap_zero_means_off() {
+        let mut cfg = base();
+        cfg.sms.port = 8053;
+        cfg.sms.enabled = false;
+        cfg.mail.imap_port = 0;
+        cfg.mail.pop3_port = 0;
+        cfg.validate().unwrap();
+    }
+
+    #[test]
+    fn zero_ports_and_bad_capacities_are_reported_together() {
+        let mut cfg = base();
+        cfg.mail.smtp_port = 0;
+        cfg.mail.capacity = 0;
+        cfg.http_mock.log_capacity = MAX_CAPACITY + 1;
+        cfg.dns.upstream = Some("not an address".into());
+        cfg.auth.admin_token = Some(" secret".into());
+        assert_eq!(problems(&cfg).len(), 5, "{:?}", problems(&cfg));
+    }
+
+    #[test]
+    fn upstream_takes_an_ip_with_or_without_a_port() {
+        let mut cfg = base();
+        for ok in ["1.1.1.1", "1.1.1.1:53", "[::1]:53", "::1"] {
+            cfg.dns.upstream = Some(ok.into());
+            cfg.validate().unwrap_or_else(|e| panic!("{ok}: {e}"));
+        }
+        cfg.dns.upstream = Some("dns.google".into());
+        assert_eq!(problems(&cfg).len(), 1);
     }
 }

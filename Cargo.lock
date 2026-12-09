@@ -409,7 +409,6 @@ dependencies = [
  "iana-time-zone",
  "js-sys",
  "num-traits",
- "serde",
  "wasm-bindgen",
  "windows-link",
 ]
@@ -899,7 +898,6 @@ dependencies = [
  "dioxus-stores",
  "dioxus-web",
  "manganis",
- "serde",
  "subsecond",
 ]
 
@@ -1441,7 +1439,6 @@ dependencies = [
  "dioxus-core-types",
  "dioxus-devtools",
  "dioxus-document",
- "dioxus-fullstack-core",
  "dioxus-history",
  "dioxus-html",
  "dioxus-interpreter-js",
@@ -1449,7 +1446,6 @@ dependencies = [
  "futures-channel",
  "futures-util",
  "generational-box",
- "gloo-timers",
  "js-sys",
  "lazy-js-bundle",
  "rustc-hash 2.1.3",
@@ -1817,18 +1813,6 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
-]
-
-[[package]]
-name = "gloo-timers"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bbb143cf96099802033e0d4f4963b19fd2e0b728bcf076cd9cf7f6634f092994"
-dependencies = [
- "futures-channel",
- "futures-core",
- "js-sys",
- "wasm-bindgen",
 ]
 
 [[package]]
@@ -2669,6 +2653,8 @@ dependencies = [
  "hickory-proto",
  "mockhub-core",
  "mockhub-dns",
+ "mockhub-http",
+ "mockhub-mail",
  "mockhub-storage",
  "serde",
  "serde_json",
@@ -2682,12 +2668,11 @@ name = "mockhub-core"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
- "chrono",
  "config",
  "serde",
+ "serde_json",
  "subtle",
  "thiserror 2.0.21",
- "uuid",
 ]
 
 [[package]]
@@ -2703,6 +2688,25 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "mockhub-http"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "form_urlencoded",
+ "http-body",
+ "mockhub-core",
+ "mockhub-storage",
+ "regex",
+ "reqwest 0.13.5",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tower",
+ "tracing",
 ]
 
 [[package]]
@@ -2729,6 +2733,7 @@ dependencies = [
  "mockhub-api",
  "mockhub-core",
  "mockhub-dns",
+ "mockhub-http",
  "mockhub-mail",
  "mockhub-sms",
  "mockhub-storage",
@@ -2742,14 +2747,13 @@ dependencies = [
 name = "mockhub-sms"
 version = "0.1.0"
 dependencies = [
- "async-trait",
+ "axum",
  "mockhub-core",
  "mockhub-storage",
- "reqwest 0.13.5",
  "serde",
  "serde_json",
- "thiserror 2.0.21",
  "tokio",
+ "tower",
  "tracing",
 ]
 
@@ -2759,6 +2763,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "mockhub-core",
+ "serde_json",
  "sqlx",
  "thiserror 2.0.21",
  "tokio",
@@ -2770,10 +2775,14 @@ name = "mockhub-web"
 version = "0.1.0"
 dependencies = [
  "dioxus",
+ "dioxus-fullstack",
  "mockhub-core",
  "mockhub-dns",
+ "mockhub-http",
+ "mockhub-mail",
  "mockhub-storage",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -3225,6 +3234,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed2bf2547551a7053d6fdfafda3f938979645c44812fbfcda098faae3f1a362d"
 dependencies = [
  "bitflags",
+]
+
+[[package]]
+name = "regex"
+version = "1.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9807af0e638c12e753aa1b4e601791bf2a8f71274023c8bbeec12fc149950857"
+dependencies = [
+ "aho-corasick",
+ "memchr",
+ "regex-automata",
+ "regex-syntax",
 ]
 
 [[package]]

@@ -7,7 +7,9 @@ use mockhub_core::domain::{
         DEFAULT_TTL, DnsFault, DnsQuery, DnsRecord, FaultAction, NewDnsFault, NewDnsQuery,
         NewDnsRecord,
     },
+    http::{NewRecordedRequest, NewStub, RecordedRequest, Stub},
     mail::{Mail, MailboxEntry, NewMail},
+    sms::{NewSms, Sms},
 };
 use sqlx::{
     Row,
@@ -16,7 +18,9 @@ use sqlx::{
 
 use crate::{
     error::{Result, StorageError},
-    repo::{DnsFaultRepo, DnsQueryRepo, DnsRecordRepo, MailRepo, MailboxRepo},
+    repo::{
+        DnsFaultRepo, DnsQueryRepo, DnsRecordRepo, HttpStubRepo, MailRepo, MailboxRepo, SmsRepo,
+    },
 };
 
 pub struct SqliteStorage {
@@ -76,6 +80,7 @@ fn fault_from_row(r: &SqliteRow) -> Result<DnsFault> {
             )))
         })?,
         delay_ms: r.get::<i64, _>("delay_ms").max(0) as u64,
+        rate: r.get::<i64, _>("rate").clamp(1, 100) as u8,
     })
 }
 
@@ -136,23 +141,25 @@ impl DnsRecordRepo for SqliteStorage {
 #[async_trait]
 impl DnsFaultRepo for SqliteStorage {
     async fn list_dns_faults(&self) -> Result<Vec<DnsFault>> {
-        let rows =
-            sqlx::query("SELECT id, name, kind, action, delay_ms FROM dns_faults ORDER BY id")
-                .fetch_all(&self.pool)
-                .await
-                .map_err(StorageError::backend)?;
+        let rows = sqlx::query(
+            "SELECT id, name, kind, action, delay_ms, rate FROM dns_faults ORDER BY id",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(StorageError::backend)?;
         rows.iter().map(fault_from_row).collect()
     }
 
     async fn create_dns_fault(&self, new: NewDnsFault) -> Result<DnsFault> {
         let row = sqlx::query(
-            "INSERT INTO dns_faults (name, kind, action, delay_ms) VALUES (?, ?, ?, ?) \
-             RETURNING id, name, kind, action, delay_ms",
+            "INSERT INTO dns_faults (name, kind, action, delay_ms, rate) VALUES (?, ?, ?, ?, ?) \
+             RETURNING id, name, kind, action, delay_ms, rate",
         )
         .bind(&new.name)
         .bind(&new.kind)
         .bind(new.action.as_str())
         .bind(i64::try_from(new.delay_ms).unwrap_or(i64::MAX))
+        .bind(i64::from(new.rate))
         .fetch_one(&self.pool)
         .await
         .map_err(StorageError::backend)?;
@@ -291,6 +298,15 @@ impl MailRepo for SqliteStorage {
             .await
             .map_err(StorageError::backend)?;
         Ok(())
+    }
+
+    async fn delete_mail(&self, id: i64) -> Result<bool> {
+        let done = sqlx::query("DELETE FROM mails WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .map_err(StorageError::backend)?;
+        Ok(done.rows_affected() > 0)
     }
 
     async fn get_mail_raw(&self, id: i64) -> Result<Option<Vec<u8>>> {
@@ -470,6 +486,218 @@ impl DnsQueryRepo for SqliteStorage {
 
     async fn clear_dns_queries(&self) -> Result<()> {
         sqlx::query("DELETE FROM dns_queries")
+            .execute(&self.pool)
+            .await
+            .map_err(StorageError::backend)?;
+        Ok(())
+    }
+}
+
+fn corrupt(what: &str, e: impl std::fmt::Display) -> StorageError {
+    StorageError::backend(std::io::Error::other(format!("{what}: {e}")))
+}
+
+fn stub_from_row(r: &SqliteRow) -> Result<Stub> {
+    let spec: String = r.get("spec");
+    Ok(Stub {
+        id: r.get("id"),
+        hits: r.get::<i64, _>("hits").max(0) as u64,
+        spec: serde_json::from_str::<NewStub>(&spec).map_err(|e| corrupt("stub spec", e))?,
+    })
+}
+
+fn request_from_row(r: &SqliteRow) -> Result<RecordedRequest> {
+    let headers: String = r.get("headers");
+    Ok(RecordedRequest {
+        id: r.get("id"),
+        time: r.get("time"),
+        method: r.get("method"),
+        url: r.get("url"),
+        headers: serde_json::from_str(&headers).map_err(|e| corrupt("request headers", e))?,
+        body: r.get("body"),
+        stub_id: r.get("stub_id"),
+        status: r.get::<i64, _>("status").clamp(0, 999) as u16,
+    })
+}
+
+#[async_trait]
+impl HttpStubRepo for SqliteStorage {
+    async fn list_stubs(&self) -> Result<Vec<Stub>> {
+        let rows =
+            sqlx::query("SELECT id, spec, hits FROM http_stubs ORDER BY priority DESC, id DESC")
+                .fetch_all(&self.pool)
+                .await
+                .map_err(StorageError::backend)?;
+        rows.iter().map(stub_from_row).collect()
+    }
+
+    async fn create_stub(&self, new: NewStub) -> Result<Stub> {
+        let spec = serde_json::to_string(&new).map_err(|e| corrupt("stub spec", e))?;
+        let row = sqlx::query(
+            "INSERT INTO http_stubs (priority, spec) VALUES (?, ?) RETURNING id, spec, hits",
+        )
+        .bind(i64::from(new.priority))
+        .bind(spec)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(StorageError::backend)?;
+        stub_from_row(&row)
+    }
+
+    async fn update_stub(&self, id: i64, new: NewStub) -> Result<Option<Stub>> {
+        let spec = serde_json::to_string(&new).map_err(|e| corrupt("stub spec", e))?;
+        let row = sqlx::query(
+            "UPDATE http_stubs SET priority = ?, spec = ?, hits = 0 WHERE id = ? \
+             RETURNING id, spec, hits",
+        )
+        .bind(i64::from(new.priority))
+        .bind(spec)
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(StorageError::backend)?;
+        row.as_ref().map(stub_from_row).transpose()
+    }
+
+    async fn delete_stub(&self, id: i64) -> Result<bool> {
+        let done = sqlx::query("DELETE FROM http_stubs WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .map_err(StorageError::backend)?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    async fn clear_stubs(&self) -> Result<()> {
+        sqlx::query("DELETE FROM http_stubs")
+            .execute(&self.pool)
+            .await
+            .map_err(StorageError::backend)?;
+        Ok(())
+    }
+
+    async fn hit_stub(&self, id: i64) -> Result<Option<u64>> {
+        let row = sqlx::query("UPDATE http_stubs SET hits = hits + 1 WHERE id = ? RETURNING hits")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(StorageError::backend)?;
+        Ok(row.map(|r| (r.get::<i64, _>("hits") - 1).max(0) as u64))
+    }
+
+    async fn reset_stub_hits(&self) -> Result<()> {
+        sqlx::query("UPDATE http_stubs SET hits = 0")
+            .execute(&self.pool)
+            .await
+            .map_err(StorageError::backend)?;
+        Ok(())
+    }
+
+    async fn record_request(&self, new: NewRecordedRequest, keep: u32) -> Result<RecordedRequest> {
+        let headers = serde_json::to_string(&new.headers).map_err(|e| corrupt("headers", e))?;
+        let row = sqlx::query(
+            "INSERT INTO http_requests (method, url, headers, body, stub_id, status) \
+             VALUES (?, ?, ?, ?, ?, ?) \
+             RETURNING id, time, method, url, headers, body, stub_id, status",
+        )
+        .bind(&new.method)
+        .bind(&new.url)
+        .bind(headers)
+        .bind(&new.body)
+        .bind(new.stub_id)
+        .bind(i64::from(new.status))
+        .fetch_one(&self.pool)
+        .await
+        .map_err(StorageError::backend)?;
+        sqlx::query(
+            "DELETE FROM http_requests WHERE id NOT IN \
+             (SELECT id FROM http_requests ORDER BY id DESC LIMIT ?)",
+        )
+        .bind(i64::from(keep))
+        .execute(&self.pool)
+        .await
+        .map_err(StorageError::backend)?;
+        request_from_row(&row)
+    }
+
+    async fn list_requests(&self, limit: u32) -> Result<Vec<RecordedRequest>> {
+        let rows = sqlx::query(
+            "SELECT id, time, method, url, headers, body, stub_id, status \
+             FROM http_requests ORDER BY id DESC LIMIT ?",
+        )
+        .bind(i64::from(limit))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(StorageError::backend)?;
+        rows.iter().map(request_from_row).collect()
+    }
+
+    async fn clear_requests(&self) -> Result<()> {
+        sqlx::query("DELETE FROM http_requests")
+            .execute(&self.pool)
+            .await
+            .map_err(StorageError::backend)?;
+        Ok(())
+    }
+}
+
+fn sms_from_row(r: &SqliteRow) -> Sms {
+    Sms {
+        id: r.get("id"),
+        received_at: r.get("received_at"),
+        to: r.get("to_number"),
+        from: r.get("from_number"),
+        body: r.get("body"),
+    }
+}
+
+#[async_trait]
+impl SmsRepo for SqliteStorage {
+    async fn save_sms(&self, new: NewSms, keep: u32) -> Result<Sms> {
+        let row = sqlx::query(
+            "INSERT INTO sms_messages (to_number, from_number, body) VALUES (?, ?, ?) \
+             RETURNING id, received_at, to_number, from_number, body",
+        )
+        .bind(&new.to)
+        .bind(&new.from)
+        .bind(&new.body)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(StorageError::backend)?;
+        sqlx::query(
+            "DELETE FROM sms_messages WHERE id NOT IN \
+             (SELECT id FROM sms_messages ORDER BY id DESC LIMIT ?)",
+        )
+        .bind(i64::from(keep))
+        .execute(&self.pool)
+        .await
+        .map_err(StorageError::backend)?;
+        Ok(sms_from_row(&row))
+    }
+
+    async fn list_sms(&self, limit: u32) -> Result<Vec<Sms>> {
+        let rows = sqlx::query(
+            "SELECT id, received_at, to_number, from_number, body FROM sms_messages \
+             ORDER BY id DESC LIMIT ?",
+        )
+        .bind(i64::from(limit))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(StorageError::backend)?;
+        Ok(rows.iter().map(sms_from_row).collect())
+    }
+
+    async fn delete_sms(&self, id: i64) -> Result<bool> {
+        let done = sqlx::query("DELETE FROM sms_messages WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .map_err(StorageError::backend)?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    async fn clear_sms(&self) -> Result<()> {
+        sqlx::query("DELETE FROM sms_messages")
             .execute(&self.pool)
             .await
             .map_err(StorageError::backend)?;

@@ -6,7 +6,8 @@
 pub mod auth;
 mod dns;
 mod doh;
-mod mail;
+mod http;
+pub mod mail;
 
 use std::{sync::Arc, time::Duration};
 
@@ -94,12 +95,15 @@ async fn health() -> Json<serde_json::Value> {
     Json(json!({"status": "ok"}))
 }
 
-/// `DELETE /v1/reset`: xoá record, fault, log truy vấn và thư, để một bộ test bắt đầu từ trống.
+/// `DELETE /v1/reset`: xoá record, fault, log truy vấn, thư, stub HTTP, nhật ký request và SMS, để một bộ test bắt đầu từ trống.
 async fn reset(State(db): Db) -> ApiResult {
     db.clear_dns_records().await?;
     db.clear_dns_faults().await?;
     db.clear_dns_queries().await?;
     db.clear_mails().await?;
+    db.clear_stubs().await?;
+    db.clear_requests().await?;
+    db.clear_sms().await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -109,7 +113,8 @@ pub fn router(engine: Engine, mail_capacity: u32, token: Option<&str>) -> Router
     let mut admin = Router::new()
         .route("/v1/reset", delete(reset))
         .merge(dns::admin_routes())
-        .merge(mail::routes(mail_capacity));
+        .merge(mail::routes(mail_capacity))
+        .merge(http::routes());
     if let Some(token) = token.filter(|t| !t.is_empty()) {
         // `route_layer`: chỉ áp cho route đã khai báo, đường lạ vẫn là 404.
         admin = admin.route_layer(from_fn_with_state(

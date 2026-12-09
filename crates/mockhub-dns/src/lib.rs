@@ -57,6 +57,29 @@ pub fn rcode_name(code: ResponseCode) -> String {
     }
 }
 
+/// Một số ngẫu nhiên từ 0 đến 99 (đủ cho một mock, không cần crate ngẫu nhiên).
+fn roll() -> u8 {
+    (uuid::Uuid::new_v4().as_u128() % 100) as u8
+}
+
+/// Lỗi chập chờn: `rate` phần trăm truy vấn bị áp lỗi; `roll` là 0..=99.
+pub(crate) fn fault_hits(rate: u8, roll: u8) -> bool {
+    roll < rate
+}
+
+#[cfg(test)]
+mod rate_tests {
+    use super::fault_hits;
+
+    #[test]
+    fn a_rate_is_a_percentage_of_the_rolls() {
+        assert!((0..100).all(|r| fault_hits(100, r)), "100 always hits");
+        assert!((0..100).all(|r| !fault_hits(0, r)), "0 never hits");
+        assert_eq!((0..100).filter(|r| fault_hits(30, *r)).count(), 30);
+        assert!(fault_hits(1, 0) && !fault_hits(1, 1));
+    }
+}
+
 /// Storage + resolver thật (nếu có).
 #[derive(Clone)]
 pub struct Engine {
@@ -121,11 +144,15 @@ impl Engine {
                 return Outcome::Reply(failed(ResponseCode::ServFail, Source::None));
             }
         };
-        if let Some(fault) = resolver::find_fault(&faults, name, qtype) {
+        if let Some(fault) =
+            resolver::find_fault(&faults, name, qtype).filter(|f| fault_hits(f.rate, roll()))
+        {
             let code = match fault.action {
                 FaultAction::Servfail => Some(ResponseCode::ServFail),
                 FaultAction::Refused => Some(ResponseCode::Refused),
                 FaultAction::Nxdomain => Some(ResponseCode::NXDomain),
+                FaultAction::Formerr => Some(ResponseCode::FormErr),
+                FaultAction::Notimp => Some(ResponseCode::NotImp),
                 FaultAction::Timeout => return Outcome::Drop,
                 FaultAction::Delay => {
                     tokio::time::sleep(Duration::from_millis(fault.delay_ms).min(MAX_DELAY)).await;

@@ -1,7 +1,10 @@
+// Dioxus sinh mã sau route bắt-mọi-đường (`/:..segments`) mà rustc coi là không tới được.
+#![allow(unreachable_code)]
+
 use dioxus::prelude::*;
 
 use crate::layouts::MainLayout;
-use crate::pages::{ApiMockPage, DnsPage, HomePage, MailPage, NotFound, SmsPage};
+use crate::pages::{DnsPage, HomePage, HttpPage, MailPage, NotFound, SmsPage};
 
 #[derive(Clone, Debug, PartialEq, Routable)]
 pub enum Route {
@@ -14,8 +17,8 @@ pub enum Route {
     DnsPage {},
     #[route("/sms")]
     SmsPage {},
-    #[route("/api-mock")]
-    ApiMockPage {},
+    #[route("/http")]
+    HttpPage {},
     #[route("/:..segments")]
     NotFound { segments: Vec<String> },
 }

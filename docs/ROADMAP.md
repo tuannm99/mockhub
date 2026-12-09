@@ -6,7 +6,7 @@ Kiến trúc tổng quan: mục "Kiến trúc" trong [README.md](README.md).
 ## Hiện trạng (đã xong)
 
 - ✅ Workspace nhiều crate, một binary `mockhub` (`all|web|mail|dns|sms`), config TOML + env override.
-- ✅ Web UI Dioxus fullstack (SSR + hydrate), server function làm API cho UI.
+- ✅ Web UI Dioxus fullstack, CSR (đổi từ SSR + hydrate 2026-12), server function làm API cho UI.
 - ✅ Style Tailwind v4 + DaisyUI v5, `public/app.css` commit sẵn (build không cần Node).
 - ✅ Storage: trait `Storage` + backend SQLite + migration nhúng (record, fault DNS, mail).
 - ✅ DNS: UDP + TCP, record, CNAME, wildcard, lỗi giả lập, seed (2026-11-27).
@@ -67,7 +67,7 @@ Mục tiêu: app gửi SMTP tới `:2525`; đọc được bằng client IMAP (`
 - 🟡 `mails`: `message_id`, `envelope_from`, `from`, `subject`, `raw` (nguyên văn), `text`, `html`, `received_at`, `read`.
 - 🟡 `mail_recipients`: `mail_id`, `kind` (`to`/`cc`/`bcc`), `address`. **BCC không có trong header** — suy ra từ envelope
   (`RCPT TO` trừ các địa chỉ đã thấy ở `To`/`Cc`), nên SMTP phải ghi lại envelope, không chỉ parse header.
-- ⬜ `mail_attachments`: `mail_id`, `filename`, `content_type`, `size`, nội dung (BLOB hoặc cắt ra từ `raw` khi tải).
+- ✅ File đính kèm: không có bảng riêng, đọc ra từ `raw` khi liệt kê hoặc tải (`mime::attachments`).
 
 **Giao thức**
 - ✅ SMTP: `EHLO/HELO, MAIL FROM, RCPT TO, DATA, RSET, NOOP, QUIT`; parse bằng `mail-parser`; giới hạn kích thước.
@@ -77,56 +77,54 @@ Mục tiêu: app gửi SMTP tới `:2525`; đọc được bằng client IMAP (`
 - ✅ IMAP và POP3 cùng đọc **một kho** (`MailRepo`), không có bản sao riêng.
 
 **UI**
-- ⬜ Danh sách: người gửi, tiêu đề, thời gian, chưa đọc, biểu tượng đính kèm.
-- ⬜ Chi tiết: người gửi, To / CC / **BCC** (ghi chú rõ nguồn từ envelope), tiêu đề, **nội dung HTML có style**, bản text, header gốc, danh sách file đính kèm kèm nút tải.
-- ⬜ **An toàn khi hiển thị HTML**: render trong `<iframe sandbox srcdoc=...>` (không script, không submit form), không nhúng HTML mail vào DOM của UI; tuỳ chọn chặn ảnh từ xa.
-- ⬜ Tải file đính kèm cần **route axum riêng** (trả byte + `Content-Disposition`), vì server function chỉ trả JSON; merge vào router của `mockhub web`.
-- ⬜ Xoá mail, đánh dấu đã đọc, tự làm mới danh sách.
+- ✅ Danh sách: người gửi, tiêu đề, thời gian, chưa đọc, biểu tượng đính kèm. Có cả huy hiệu số file đính kèm.
+- ✅ Chi tiết: người gửi, To / CC / **BCC** (ghi chú rõ nguồn từ envelope), tiêu đề, **nội dung HTML có style**, bản text, header gốc, danh sách file đính kèm kèm nút tải.
+- ✅ **An toàn khi hiển thị HTML**: render trong `<iframe sandbox srcdoc=...>` (không script, không submit form), không nhúng HTML mail vào DOM của UI; tuỳ chọn chặn ảnh từ xa.
+- ✅ Tải file đính kèm cần **route axum riêng** (trả byte + `Content-Disposition`), vì server function chỉ trả JSON; merge vào router của `mockhub web`.
+- ✅ Xoá mail, đánh dấu đã đọc, tự làm mới danh sách.
 - ⬜ Test: gửi mail (có HTML + file đính kèm + CC/BCC) qua SMTP thật, đọc lại bằng cả IMAP lẫn POP3, so sánh nội dung.
 
 ## Phase 3 — SMS (thu gọn)
 
 Mục tiêu: nhận SMS qua API, xem được **số điện thoại + nội dung**. Không trạng thái giao, không webhook.
 
-- ⬜ `core::domain::sms`: `SmsMessage { id, to_number, body, received_at }`; repo + migration (`sms_messages`).
-- ⬜ HTTP API ở `:8081`: một endpoint nhận tin (`POST`, JSON gồm số + nội dung); chọn dạng body bắt chước provider đang dùng (xem câu hỏi mở).
-- ⬜ Trang SMS: danh sách số + nội dung + thời gian, xoá một/tất cả, tự làm mới.
-- ⬜ Dọn crate: bỏ module `delivery`, `webhook` trống trong `mockhub-sms` (ngoài phạm vi), bỏ phần "trạng thái" khỏi UI mẫu.
-- ⬜ Test: gọi API → kiểm tra tin xuất hiện trong storage.
+- ✅ `core::domain::sms`: `SmsMessage { id, to_number, body, received_at }`; repo + migration (`sms_messages`).
+- ✅ HTTP API ở `:8081`: một endpoint nhận tin (`POST`, JSON gồm số + nội dung); chọn dạng body bắt chước provider đang dùng (xem câu hỏi mở).
+- ✅ Trang SMS: danh sách số + nội dung + thời gian, xoá một/tất cả, tự làm mới.
+- ✅ Dọn crate: bỏ module `delivery`, `webhook` trống trong `mockhub-sms` (ngoài phạm vi), bỏ phần "trạng thái" khỏi UI mẫu.
+- ✅ Test: gọi API → kiểm tra tin xuất hiện trong storage.
 
 ## Phase 4 — HTTP mock (crate mới `mockhub-http`)
 
 Mục tiêu: app của bạn gọi `http://localhost:8082/...` và nhận response bạn đã khai báo; xem lại request đã gọi để assert.
 
 **Mô hình** (kiểu WireMock):
-- ⬜ **Stub** = điều kiện khớp + response. Khớp theo: method, đường dẫn (exact / prefix / regex / có tham số `{id}`), query, header, body (exact / chứa / JSON path).
-- ⬜ Response: status, header, body (text/JSON/file), **độ trễ** (`delay_ms`), tuỳ chọn lỗi (đóng kết nối giữa chừng, response rỗng, chậm dần).
-- ⬜ Ưu tiên khi nhiều stub cùng khớp (`priority`, mới hơn thắng); không stub nào khớp → `404` kèm gợi ý stub gần nhất.
-- ⬜ (Tuỳ chọn) Template đơn giản trong response (lấy `{{request.path.id}}`, `{{request.body.x}}`), và **kịch bản** nhiều bước (lần gọi 1 trả A, lần 2 trả B) để test retry.
-- ⬜ **Nhật ký request**: lưu mọi request đã nhận (kèm stub nào khớp / không khớp) để xem và assert.
+- ✅ **Stub** = điều kiện khớp + response. Khớp theo: method, đường dẫn (exact / prefix / regex / có tham số `{id}`), query, header, body (exact / chứa / JSON path).
+- ✅ Response: status, header, body (text, JSON hoặc base64; chưa đọc từ file), **độ trễ** (`delay_ms`), tuỳ chọn lỗi (`timeout` và `reset` (cắt giữa body); chậm dần chưa làm).
+- ✅ Ưu tiên khi nhiều stub cùng khớp (`priority`, mới hơn thắng); không stub nào khớp → `404` kèm gợi ý stub gần nhất.
+- ✅ Template đơn giản trong response (lấy `{{request.path.id}}`, `{{request.body.x}}`), và **kịch bản** nhiều bước (lần gọi 1 trả A, lần 2 trả B) để test retry.
+- ✅ **Nhật ký request**: lưu mọi request đã nhận (kèm stub nào khớp / không khớp) để xem và assert.
 
 **Cách cấu hình**
-- ⬜ Mock server nghe **cổng riêng** (đề xuất `:8082`) để không đụng đường dẫn với UI; thêm `[http_mock]` vào config + bảng cổng.
-- ⬜ UI: danh sách stub, form tạo/sửa (khớp + response), bật/tắt, nhật ký request.
-- ⬜ **REST admin cho code test** (`/v1/stubs`, `/v1/requests`, `DELETE /v1/reset`) — test cần tạo stub bằng code mà không bấm UI.
+- ✅ Mock server nghe **cổng riêng** (đề xuất `:8082`) để không đụng đường dẫn với UI; thêm `[http_mock]` vào config + bảng cổng.
+- ✅ UI: danh sách stub, thêm bằng JSON, xem, sửa, bật/tắt, xoá, nhật ký request. Chưa có form theo ô.
+- ✅ **REST admin cho code test** (`/v1/stubs`, `/v1/http/requests`, `DELETE /v1/reset`) — test cần tạo stub bằng code mà không bấm UI.
   Đây là lúc `mockhub-api` có lý do tồn tại (xem Phase 5 / câu hỏi mở).
-- ⬜ Test: tạo stub qua `Storage`, gọi mock server bằng `reqwest`, kiểm tra response, độ trễ và nhật ký.
+- ✅ Test: tạo stub qua `Storage`, gọi mock server bằng `reqwest`, kiểm tra response, độ trễ và nhật ký.
 
 ## Phase 5 — Chất lượng & vận hành
 
-- ⬜ **`mockhub-api`**: nếu làm REST admin cho HTTP mock (Phase 4) thì crate này được dùng; ngược lại xoá.
-- ⬜ CI (build, `cargo test`, `clippy -D warnings`, `fmt --check`, `npm run css:check`, build Docker).
+- ✅ **`mockhub-api`**: dùng cho REST admin của mail, DNS, HTTP mock và SMS.
+- ✅ CI (`.github/workflows/ci.yml`: build, `cargo test`, `clippy -D warnings`, `fmt --check`, `npm run css:check`, build Docker).
 - ⬜ Test tích hợp: chạy server thật trên cổng ngẫu nhiên, đi qua SMTP/DNS/HTTP.
 - ⬜ Postgres backend (khi cần): xem "Chuyển sang Postgres" trong [how-to](docs/how-to-implement.md).
-- ⬜ Quan sát: log có cấu trúc, `/healthz`, (tuỳ chọn) metrics.
+- ⬜ Quan sát: log có cấu trúc, (đã có `/health` ở cổng API và SMS), (tuỳ chọn) metrics.
 - ✅ Xác thực UI/API nếu hub chạy ngoài máy dev (admin token; chưa có TLS).
 - ⬜ Dọn nợ kỹ thuật (bên dưới).
 
 ## Nợ kỹ thuật đã biết
 
-- Trang SMS và API Mock là dữ liệu mẫu cứng trong `pages/mod.rs`.
-- `Routable` derive báo cảnh báo `unreachable call` (từ macro Dioxus, không phải lỗi của mình).
-- Workspace deps thừa gây cảnh báo (`toml`, `mockhub-api` nếu không dùng) — dọn khi chốt các quyết định mở.
+- `Routable` derive sinh mã mà rustc coi là không tới được: tắt bằng `#![allow(unreachable_code)]` ở `app.rs`.
 - `web()` tự mở storage; khi `mail/dns/sms` cần storage thì nên mở **một lần** ở `run()` rồi truyền `Arc<dyn Storage>` xuống.
 - `dx` lần đầu tải `wasm-bindgen`/`wasm-opt` từ GitHub: mạng private cần mirror hoặc cài sẵn.
 - Docker build chậm (compile server + wasm); cache dựa vào `cargo-chef`, đổi `Cargo.toml` là build lại nhiều.

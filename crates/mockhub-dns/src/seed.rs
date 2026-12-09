@@ -1,5 +1,5 @@
 //! Nạp record/fault ban đầu từ file JSON, chỉ khi DB chưa có record nào.
-use mockhub_core::domain::dns::{NewDnsFault, NewDnsRecord};
+use mockhub_core::domain::dns::{DnsFault, NewDnsFault, NewDnsRecord};
 use mockhub_storage::Storage;
 use serde::Deserialize;
 
@@ -45,11 +45,20 @@ pub async fn load(storage: &dyn Storage, path: &str) -> Result<usize, SeedError>
         });
         records.push(record);
     }
-    let faults = seed
-        .faults
-        .into_iter()
-        .map(prepare_fault)
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut faults: Vec<NewDnsFault> = Vec::new();
+    let mut planned_faults: Vec<DnsFault> = Vec::new();
+    for new in seed.faults {
+        let fault = prepare_fault(new, &planned_faults)?;
+        planned_faults.push(DnsFault {
+            id: 0,
+            name: fault.name.clone(),
+            kind: fault.kind.clone(),
+            action: fault.action,
+            delay_ms: fault.delay_ms,
+            rate: fault.rate,
+        });
+        faults.push(fault);
+    }
     let count = records.len();
     for record in records {
         storage.create_dns_record(record).await?;

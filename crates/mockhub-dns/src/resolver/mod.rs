@@ -263,6 +263,7 @@ mod tests {
             kind: kind.map(Into::into),
             action,
             delay_ms: 0,
+            rate: 100,
         };
         let faults = [
             fault("*.test", None, FaultAction::Servfail),

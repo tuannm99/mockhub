@@ -8,9 +8,10 @@ license.workspace = true
 mockhub-core.workspace = true
 mockhub-storage.workspace = true
 tokio.workspace = true
-reqwest.workspace = true
+axum.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
-thiserror.workspace = true
-async-trait.workspace = true
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }

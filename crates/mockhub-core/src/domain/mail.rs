@@ -24,6 +24,19 @@ pub struct Mail {
     pub raw: String,
 }
 
+/// Một file đính kèm của thư, đọc ra từ nguyên văn (không lưu riêng).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentInfo {
+    /// Thứ tự trong thư, bắt đầu từ 0; dùng để tải về.
+    pub index: usize,
+    /// Tên file đã bỏ ký tự nguy hiểm; thư không khai tên thì `attachment-<index>`.
+    pub filename: String,
+    pub content_type: String,
+    /// Số byte sau khi giải mã.
+    pub size: usize,
+}
+
 /// Thư chưa lưu (chưa có `id`, `received_at`).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct NewMail {

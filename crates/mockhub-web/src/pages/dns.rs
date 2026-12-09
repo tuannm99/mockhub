@@ -2,13 +2,15 @@ use dioxus::prelude::*;
 
 use super::port;
 use crate::api;
-use crate::components::{Badge, Button, Card, PageHeader, Table, TextInput, Tone};
+use crate::components::{Badge, Button, Card, Loading, PageHeader, Table, TextInput, Tone};
 use crate::live::use_live;
 
 const KINDS: [&str; 10] = [
     "A", "AAAA", "CNAME", "TXT", "MX", "NS", "PTR", "SRV", "CAA", "SOA",
 ];
-const ACTIONS: [&str; 5] = ["servfail", "refused", "nxdomain", "timeout", "delay"];
+const ACTIONS: [&str; 7] = [
+    "servfail", "refused", "nxdomain", "formerr", "notimp", "timeout", "delay",
+];
 
 fn rcode_tone(rcode: &str) -> Tone {
     match rcode {
@@ -48,8 +50,8 @@ fn Failure(message: Signal<Option<String>>) -> Element {
 
 #[component]
 pub fn DnsPage() -> Element {
-    let live = use_live(api::dns_dashboard)?;
-    let overview = use_live(api::overview)?;
+    let live = use_live(api::dns_dashboard);
+    let overview = use_live(api::overview);
     let dns_port = port((overview.data)().map_or(0, |o| o.ports.dns));
     // Lỗi của thao tác ghi, tách khỏi lỗi tự làm mới để không bị xoá sau 2 giây.
     let mut failed = use_signal(|| None::<String>);
@@ -67,6 +69,9 @@ pub fn DnsPage() -> Element {
             Failure { message: live.error }
         };
     };
+    if !(live.loaded)() {
+        return rsx! { Loading {} };
+    }
     rsx! {
         PageHeader { title: "DNS", subtitle: "Zone giả lập: DNS {dns_port} (UDP/TCP), DoH /dns-query và /resolve ở cổng REST." }
         Failure { message: failed }
@@ -101,13 +106,14 @@ pub fn DnsPage() -> Element {
             if data.faults.is_empty() {
                 p { class: "opacity-60", "Không có lỗi giả lập nào đang bật." }
             } else {
-                Table { head: vec!["Tên", "Loại record", "Lỗi", "Trễ (ms)", ""],
+                Table { head: vec!["Tên", "Loại record", "Lỗi", "Trễ (ms)", "Tỉ lệ", ""],
                     for f in data.faults {
                         tr { key: "{f.id}",
                             td { class: "break-all", "{f.name}" }
                             td { if f.kind.is_empty() { "mọi loại" } else { "{f.kind}" } }
                             td { Badge { tone: Tone::Warning, "{f.action}" } }
                             td { if f.action == "delay" { "{f.delay_ms}" } }
+                            td { "{f.rate}%" }
                             td {
                                 Button { ghost: true, small: true,
                                     onclick: move |_| async move { done.call(api::delete_dns_fault(f.id).await) },
@@ -195,6 +201,7 @@ fn FaultForm(ondone: Callback<Result<()>>) -> Element {
     let mut kind = use_signal(String::new);
     let mut action = use_signal(|| "servfail".to_owned());
     let mut delay = use_signal(|| "1000".to_owned());
+    let mut rate = use_signal(|| "100".to_owned());
     rsx! {
         form {
             class: "flex flex-wrap items-center gap-2",
@@ -204,7 +211,9 @@ fn FaultForm(ondone: Callback<Result<()>>) -> Element {
                     return;
                 }
                 let delay_ms = if action() == "delay" { delay().trim().parse().unwrap_or(0) } else { 0 };
-                ondone.call(api::add_dns_fault(name(), kind(), action(), delay_ms).await);
+                // Chữ không phải số thành 0 để server từ chối bằng thông báo rõ, thay vì lặng lẽ đổi giá trị.
+                let rate = rate().trim().parse().unwrap_or(0);
+                ondone.call(api::add_dns_fault(name(), kind(), action(), delay_ms, rate).await);
             },
             TextInput { placeholder: "tên (hỗ trợ *.)", value: name(), oninput: move |v| name.set(v) }
             TextInput { placeholder: "loại (trống = mọi loại)", value: kind(), oninput: move |v| kind.set(v) }
@@ -212,6 +221,7 @@ fn FaultForm(ondone: Callback<Result<()>>) -> Element {
             if action() == "delay" {
                 TextInput { placeholder: "trễ (ms)", value: delay(), oninput: move |v| delay.set(v) }
             }
+            TextInput { placeholder: "tỉ lệ % (1-100)", value: rate(), oninput: move |v| rate.set(v) }
             Button { r#type: "submit", "Thêm lỗi" }
         }
     }

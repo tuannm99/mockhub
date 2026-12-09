@@ -1,7 +1,6 @@
 //! Dữ liệu đọc từ server rồi tự làm mới.
 use std::{future::Future, rc::Rc};
 
-use dioxus::fullstack::serde::{Serialize, de::DeserializeOwned};
 use dioxus::prelude::*;
 
 const EVERY_MS: u32 = 2000;
@@ -9,6 +8,8 @@ const EVERY_MS: u32 = 2000;
 pub struct Live<T: 'static> {
     pub data: Signal<Option<T>>,
     pub error: Signal<Option<String>>,
+    /// Đã có kết quả (hoặc lỗi) đầu tiên; trước đó trang nên hiện chỗ chờ thay vì "trống".
+    pub loaded: Signal<bool>,
     /// Đọc lại ngay (sau khi ghi, hoặc khi đổi bộ lọc).
     pub refresh: Callback<()>,
 }
@@ -20,33 +21,20 @@ impl<T> Clone for Live<T> {
 }
 impl<T> Copy for Live<T> {}
 
-/// Lần đầu chạy khi SSR (client hydrate lại, không fetch lần 2), sau đó gọi lại mỗi 2 giây.
+/// Đọc ngay khi trang hiện ra, rồi gọi lại mỗi 2 giây. Chạy hoàn toàn ở client (CSR): không suspend,
+/// nên khung trang và thanh bên không bao giờ biến mất khi đổi trang.
 ///
-/// Không dùng `Resource::restart()` để làm mới: nó đưa component về trạng thái suspend, trang chớp
-/// trắng mỗi lần.
-pub fn use_live<T, F, Fut>(fetch: F) -> std::result::Result<Live<T>, RenderError>
+/// Làm mới chỉ ghi vào signal khi dữ liệu đổi, để trang không vẽ lại vô ích.
+pub fn use_live<T, F, Fut>(fetch: F) -> Live<T>
 where
-    T: Clone + PartialEq + Serialize + DeserializeOwned + 'static,
+    T: Clone + PartialEq + 'static,
     F: Fn() -> Fut + 'static,
     Fut: Future<Output = Result<T>> + 'static,
 {
     let fetch = use_hook(|| Rc::new(fetch));
-    let first = {
-        let fetch = fetch.clone();
-        use_server_future(move || {
-            // `peek` bên trong `fetch`: lần tải đầu không được chạy lại theo signal.
-            let request = fetch();
-            async move { request.await.map_err(|e| e.to_string()) }
-        })?
-    };
-    let mut data = use_signal(|| match &*first.peek() {
-        Some(Ok(value)) => Some(value.clone()),
-        _ => None,
-    });
-    let mut error = use_signal(|| match &*first.peek() {
-        Some(Err(e)) => Some(e.clone()),
-        _ => None,
-    });
+    let mut data = use_signal(|| None::<T>);
+    let mut error = use_signal(|| None::<String>);
+    let mut loaded = use_signal(|| false);
     let refresh = use_callback(move |()| {
         let request = fetch();
         spawn(async move {
@@ -61,22 +49,31 @@ where
                 }
                 Err(e) => error.set(Some(e.to_string())),
             }
-        });
-    });
-    // `use_effect` chỉ chạy ở client, nên SSR không bị vòng lặp này giữ lại.
-    use_effect(move || {
-        spawn(async move {
-            let wait = format!("await new Promise(r => setTimeout(r, {EVERY_MS})); return true;");
-            while document::eval(&wait).await.is_ok() {
-                refresh.call(());
+            if !*loaded.peek() {
+                loaded.set(true);
             }
         });
     });
-    Ok(Live {
+    use_effect(move || {
+        refresh.call(());
+        spawn(async move {
+            let wait = format!(
+                "await new Promise(r => setTimeout(r, {EVERY_MS})); return !document.hidden;"
+            );
+            // Tab đang ẩn thì không hỏi server.
+            while let Ok(visible) = document::eval(&wait).await {
+                if visible.as_bool().unwrap_or(true) {
+                    refresh.call(());
+                }
+            }
+        });
+    });
+    Live {
         data,
         error,
+        loaded,
         refresh,
-    })
+    }
 }
 
 /// Chép vào clipboard (cần HTTPS hoặc localhost).

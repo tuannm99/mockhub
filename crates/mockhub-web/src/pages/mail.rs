@@ -2,7 +2,7 @@ use dioxus::prelude::*;
 
 use super::port;
 use crate::api::{self, MailDetail, MailRow};
-use crate::components::{Badge, Button, Card, PageHeader, Tone};
+use crate::components::{Badge, Button, Card, Loading, PageHeader, Tone};
 use crate::live::{confirm, copy_to_clipboard, use_live};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -18,11 +18,19 @@ fn when(rfc3339: &str) -> String {
     rfc3339.get(..19).unwrap_or(rfc3339).replace('T', " ")
 }
 
+fn size_label(bytes: usize) -> String {
+    match bytes {
+        0..1024 => format!("{bytes} B"),
+        1024..1_048_576 => format!("{:.1} KB", bytes as f64 / 1024.0),
+        _ => format!("{:.1} MB", bytes as f64 / 1_048_576.0),
+    }
+}
+
 #[component]
 pub fn MailPage() -> Element {
     let mut filter = use_signal(String::new);
-    let list = use_live(move || api::list_mails(filter.peek().clone()))?;
-    let overview = use_live(api::overview)?;
+    let list = use_live(move || api::list_mails(filter.peek().clone()));
+    let overview = use_live(api::overview);
     let mut selected = use_signal(|| None::<MailDetail>);
     let mut failed = use_signal(|| None::<String>);
 
@@ -41,13 +49,14 @@ pub fn MailPage() -> Element {
 
     let ports = (overview.data)().unwrap_or_default().ports;
     let subtitle = format!(
-        "Thư app gửi tới SMTP {}. Đọc bằng mail client: IMAP {} / POP3 {}, đăng nhập bằng địa chỉ nhận (hoặc * để đọc mọi thư).",
-        port(ports.smtp),
-        port(ports.imap),
-        port(ports.pop3)
+        "Thư app của bạn đã gửi tới SMTP {}. Cũng đọc được bằng mail client qua IMAP hoặc POP3.",
+        port(ports.smtp)
     );
     let rows = (list.data)().unwrap_or_default();
     let selected_id = selected.read().as_ref().map(|m| m.id);
+    if !(list.loaded)() {
+        return rsx! { Loading {} };
+    }
     rsx! {
         PageHeader { title: "Mail", subtitle }
         if let Some(text) = failed().or_else(|| (list.error)()) {
@@ -93,7 +102,24 @@ pub fn MailPage() -> Element {
             }
             Card {
                 match selected() {
-                    Some(mail) => rsx! { Message { key: "{mail.id}", mail } },
+                    Some(mail) => rsx! {
+                        Message {
+                            key: "{mail.id}",
+                            mail,
+                            ondelete: move |id: i64| async move {
+                                if !confirm("Xóa thư này?").await {
+                                    return;
+                                }
+                                match api::delete_mail(id).await {
+                                    Ok(_) => {
+                                        selected.set(None);
+                                        list.refresh.call(());
+                                    }
+                                    Err(e) => failed.set(Some(e.to_string())),
+                                }
+                            },
+                        }
+                    },
                     None => rsx! { p { class: "opacity-60", "Chọn một thư để đọc." } },
                 }
             }
@@ -111,10 +137,11 @@ fn Row(row: MailRow, active: bool, onopen: Callback<i64>) -> Element {
         li { class: "w-full",
             button {
                 r#type: "button",
-                class: "{active} flex flex-col items-start gap-0.5 text-left",
+                class: "{active} flex flex-col items-start gap-0.5 rounded-none px-4 py-2.5 text-left",
                 onclick: move |_| onopen.call(id),
                 span { class: "flex w-full items-center gap-2",
                     span { class: "{weight} grow truncate", if row.subject.is_empty() { "(không tiêu đề)" } else { "{row.subject}" } }
+                    if row.attachments > 0 { Badge { outline: true, "{row.attachments} file" } }
                     if !row.read { Badge { tone: Tone::Primary, "Mới" } }
                 }
                 span { class: "w-full truncate text-xs opacity-70", "{row.from} → {recipients}" }
@@ -140,7 +167,7 @@ fn Addresses(label: &'static str, list: Vec<String>) -> Element {
 }
 
 #[component]
-fn Message(mail: MailDetail) -> Element {
+fn Message(mail: MailDetail, ondelete: EventHandler<i64>) -> Element {
     let has_html = mail.html.is_some();
     let mut tab = use_signal(move || if has_html { Tab::Html } else { Tab::Text });
     let tabs = [
@@ -151,7 +178,10 @@ fn Message(mail: MailDetail) -> Element {
     ];
     let preformatted = "bg-base-200 rounded-box whitespace-pre-wrap break-all p-3 text-sm";
     rsx! {
-        h2 { class: "card-title break-all", if mail.subject.is_empty() { "(không tiêu đề)" } else { "{mail.subject}" } }
+        div { class: "flex items-start gap-2",
+            h2 { class: "card-title grow break-all", if mail.subject.is_empty() { "(không tiêu đề)" } else { "{mail.subject}" } }
+            Button { ghost: true, small: true, onclick: { let id = mail.id; move |_| ondelete.call(id) }, "Xóa thư" }
+        }
         dl { class: "grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-sm",
             dt { class: "opacity-60", "Từ" }
             dd { class: "break-all", "{mail.from}" }
@@ -161,9 +191,21 @@ fn Message(mail: MailDetail) -> Element {
             dt { class: "opacity-60", "Lúc" }
             dd { {when(&mail.received_at)} " UTC · #{mail.id}" }
         }
+        if !mail.attachments.is_empty() {
+            div { class: "bg-base-200 rounded-box flex flex-col gap-1 p-3",
+                span { class: "text-sm font-medium", "File đính kèm" }
+                for a in mail.attachments.clone() {
+                    div { class: "flex items-center gap-2", key: "{a.index}",
+                        span { class: "grow truncate text-sm", title: "{a.content_type}", "{a.filename}" }
+                        span { class: "text-xs opacity-60", {size_label(a.size)} }
+                        a { class: "btn btn-sm", download: "{a.filename}", href: "/mail/{mail.id}/attachments/{a.index}", "Tải về" }
+                    }
+                }
+            }
+        }
         if !mail.links.is_empty() {
             div { class: "bg-base-200 rounded-box flex flex-col gap-1 p-3",
-                span { class: "text-xs uppercase opacity-60", "Liên kết trong thư" }
+                span { class: "text-sm font-medium", "Liên kết trong thư" }
                 for link in mail.links.clone() {
                     div { class: "flex items-center gap-2",
                         code { class: "grow truncate text-sm", title: "{link}", "{link}" }

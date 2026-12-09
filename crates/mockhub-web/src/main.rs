@@ -1,5 +1,5 @@
 //! Entry point cho `dx serve` / `dx build`:
-//! - platform web   -> client wasm, hydrate HTML do server render
+//! - platform web   -> client wasm, CSR: tự dựng trang trong `index.html`, không hydrate
 //! - feature server -> server độc lập (dev). Production chạy qua `mockhub-server`.
 #[cfg(feature = "server")]
 fn main() {
@@ -11,5 +11,6 @@ fn main() {
 
 #[cfg(not(feature = "server"))]
 fn main() {
-    dioxus::launch(mockhub_web::app::App);
+    // Không `dioxus::launch`; workspace cũng không bật feature `fullstack` (nó ép hydrate), nên không có dữ liệu hydrate nào để đọc.
+    dioxus::web::launch::launch_cfg(mockhub_web::app::App, dioxus::web::Config::new());
 }

@@ -8,6 +8,7 @@
 mod fetch;
 mod parse;
 mod session;
+mod structure;
 
 use std::{sync::Arc, time::Duration};
 

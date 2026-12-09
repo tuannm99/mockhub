@@ -9,13 +9,19 @@ license.workspace = true
 #   server -> SSR + server functions (`#[get]`/`#[post]`), chạy trong mockhub-server
 [dependencies]
 dioxus.workspace = true
+# Server functions (`#[get]`/`#[post]`) sống ở đây, không qua feature `fullstack` của dioxus: feature đó
+# luôn bật hydrate ở dioxus-web, mà UI là CSR nên không có dữ liệu để hydrate.
+dioxus-fullstack = "0.7"
 serde.workspace = true
 # Chỉ phía server (không vào wasm): truy cập dữ liệu qua trait `Storage`, không biết backend.
 mockhub-core = { workspace = true, optional = true }
 mockhub-storage = { workspace = true, optional = true }
 mockhub-dns = { workspace = true, optional = true }
+mockhub-mail = { workspace = true, optional = true }
+mockhub-http = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 
 [features]
 default = []
-web = ["dioxus/web"]
-server = ["dioxus/server", "dep:mockhub-core", "dep:mockhub-storage", "dep:mockhub-dns"]
+web = ["dioxus/web", "dioxus-fullstack/web"]
+server = ["dioxus/server", "dioxus-fullstack/server", "dep:mockhub-core", "dep:mockhub-storage", "dep:mockhub-dns", "dep:mockhub-mail", "dep:mockhub-http", "dep:serde_json"]

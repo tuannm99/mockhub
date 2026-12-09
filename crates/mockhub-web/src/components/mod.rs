@@ -5,21 +5,32 @@ use dioxus::prelude::*;
 #[component]
 pub fn PageHeader(title: String, subtitle: String) -> Element {
     rsx! {
-        div {
-            h1 { class: "text-2xl font-bold", "{title}" }
-            p { class: "opacity-60", "{subtitle}" }
+        div { class: "flex flex-col gap-1",
+            h1 { class: "text-2xl font-semibold tracking-tight", "{title}" }
+            p { class: "max-w-prose text-sm opacity-70", "{subtitle}" }
         }
     }
 }
 
+/// Chỗ chờ cho lần đọc dữ liệu đầu tiên của một trang.
+#[component]
+pub fn Loading() -> Element {
+    rsx! {
+        div { class: "flex justify-center py-16", role: "status", aria_label: "Đang tải",
+            span { class: "loading loading-dots loading-lg opacity-40" }
+        }
+    }
+}
+
+/// Một vùng nội dung: viền mảnh, không bóng đổ, tiêu đề (nếu có) nằm trong dải riêng.
 #[component]
 pub fn Card(title: Option<String>, children: Element) -> Element {
     rsx! {
-        div { class: "card bg-base-100 shadow-sm",
-            div { class: "card-body",
-                if let Some(t) = title { h2 { class: "card-title", "{t}" } }
-                {children}
+        section { class: "bg-base-100 border-base-300 rounded-box border",
+            if let Some(t) = title {
+                h2 { class: "border-base-300 border-b px-4 py-2.5 text-sm font-semibold", "{t}" }
             }
+            div { class: "flex flex-col gap-3 p-4", {children} }
         }
     }
 }
@@ -47,7 +58,11 @@ impl Tone {
 }
 
 #[component]
-pub fn Badge(#[props(default)] tone: Tone, #[props(default)] outline: bool, children: Element) -> Element {
+pub fn Badge(
+    #[props(default)] tone: Tone,
+    #[props(default)] outline: bool,
+    children: Element,
+) -> Element {
     let outline = if outline { "badge-outline" } else { "" };
     rsx! { span { class: "badge {tone.badge()} {outline}", {children} } }
 }
@@ -88,23 +103,9 @@ pub fn TextInput(placeholder: String, value: String, oninput: EventHandler<Strin
 pub fn Table(head: Vec<&'static str>, children: Element) -> Element {
     rsx! {
         div { class: "overflow-x-auto",
-            table { class: "table",
+            table { class: "table table-sm",
                 thead { tr { for h in head { th { "{h}" } } } }
                 tbody { {children} }
-            }
-        }
-    }
-}
-
-#[component]
-pub fn Stat(title: String, value: String, desc: String, children: Element) -> Element {
-    rsx! {
-        div { class: "card bg-base-100 shadow-sm",
-            div { class: "card-body",
-                div { class: "stat-title opacity-60", "{title}" }
-                div { class: "stat-value", "{value}" }
-                div { class: "stat-desc", "{desc}" }
-                div { class: "card-actions", {children} }
             }
         }
     }
