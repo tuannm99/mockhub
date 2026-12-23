@@ -572,3 +572,26 @@ async fn formerr_and_notimp_faults_answer_with_their_rcode() {
         assert_eq!(got["Status"], rcode, "{action}: {got}");
     }
 }
+
+#[tokio::test]
+async fn truncate_and_malformed_faults_over_doh_json() {
+    let (app, _) = app().await;
+    let record = json!({"name": "tc.test", "kind": "A", "value": "127.0.0.7"});
+    assert_eq!(
+        call(&app, "POST", "/v1/dns/records", Some(record)).await.0,
+        StatusCode::CREATED
+    );
+    for (name, action) in [("tc.test", "truncate"), ("bad.test", "malformed")] {
+        let body = json!({"name": name, "action": action});
+        assert_eq!(
+            call(&app, "POST", "/v1/dns/faults", Some(body)).await.0,
+            StatusCode::CREATED
+        );
+    }
+    let (status, got) = call(&app, "GET", "/resolve?name=tc.test&type=A", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(got["TC"], true, "{got}");
+    assert_eq!(got["Answer"].as_array().map(Vec::len), Some(1), "{got}");
+    let (status, _) = call(&app, "GET", "/resolve?name=bad.test&type=A", None).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+}

@@ -266,12 +266,24 @@ pub async fn clear_dns_queries() -> Result<()> {
 pub async fn dns_lookup(name: String, kind: String) -> Result<String> {
     let qtype = mockhub_dns::records::parse_kind(&kind)?;
     let outcome = crate::server::engine()?.lookup("ui", &name, qtype).await;
-    let mockhub_dns::Outcome::Reply(answer) = outcome else {
-        return Ok("TIMEOUT: không trả lời, client sẽ tự timeout".to_owned());
+    let truncated = matches!(outcome, mockhub_dns::Outcome::Truncated(_));
+    let answer = match outcome {
+        mockhub_dns::Outcome::Reply(answer) | mockhub_dns::Outcome::Truncated(answer) => answer,
+        mockhub_dns::Outcome::Garbled => {
+            return Ok("MALFORMED: gói trả lời hỏng cú pháp, client sẽ báo lỗi parse".to_owned());
+        }
+        mockhub_dns::Outcome::Drop => {
+            return Ok("TIMEOUT: không trả lời, client sẽ tự timeout".to_owned());
+        }
     };
     let mut lines = vec![format!(
-        "{} (nguồn: {})",
+        "{}{} (nguồn: {})",
         mockhub_dns::rcode_name(answer.code),
+        if truncated {
+            " TC: qua UDP client phải hỏi lại bằng TCP"
+        } else {
+            ""
+        },
         answer.source.as_str()
     )];
     lines.extend(

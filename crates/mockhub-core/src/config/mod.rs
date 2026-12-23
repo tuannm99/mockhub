@@ -116,6 +116,9 @@ pub struct HttpMockConfig {
     /// Số request giữ trong nhật ký.
     #[serde(default = "default_http_log_capacity")]
     pub log_capacity: u32,
+    /// Thư mục chứa file mà stub trả bằng `bodyFile`. Trống = tắt `bodyFile`.
+    #[serde(default)]
+    pub files_dir: Option<String>,
 }
 
 impl Default for HttpMockConfig {
@@ -124,6 +127,7 @@ impl Default for HttpMockConfig {
             enabled: true,
             port: default_http_mock_port(),
             log_capacity: default_http_log_capacity(),
+            files_dir: None,
         }
     }
 }

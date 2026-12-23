@@ -31,8 +31,22 @@ const MAX_DELAY: Duration = Duration::from_secs(60);
 #[derive(Debug, Clone)]
 pub enum Outcome {
     Reply(Answer),
+    /// Trả lời đủ, nhưng qua UDP chỉ gửi gói có cờ TC (fault `truncate`).
+    Truncated(Answer),
+    /// Gửi một gói hỏng cú pháp (fault `malformed`).
+    Garbled,
     /// Không trả lời: client tự timeout.
     Drop,
+}
+
+impl Outcome {
+    /// Câu trả lời khi có (`Reply` và `Truncated`).
+    pub fn answer(&self) -> Option<&Answer> {
+        match self {
+            Self::Reply(a) | Self::Truncated(a) => Some(a),
+            Self::Garbled | Self::Drop => None,
+        }
+    }
 }
 
 fn failed(code: ResponseCode, source: Source) -> Answer {
@@ -114,6 +128,12 @@ impl Engine {
         };
         let (rcode, answers, source) = match &outcome {
             Outcome::Reply(a) => (rcode_name(a.code), a.records.len(), a.source),
+            Outcome::Truncated(a) => (
+                format!("{} TC", rcode_name(a.code)),
+                a.records.len(),
+                Source::Fault,
+            ),
+            Outcome::Garbled => ("MALFORMED".to_owned(), 0, Source::Fault),
             Outcome::Drop => ("TIMEOUT".to_owned(), 0, Source::Fault),
         };
         let entry = NewDnsQuery {
@@ -144,10 +164,16 @@ impl Engine {
                 return Outcome::Reply(failed(ResponseCode::ServFail, Source::None));
             }
         };
+        let mut truncate = false;
         if let Some(fault) =
             resolver::find_fault(&faults, name, qtype).filter(|f| fault_hits(f.rate, roll()))
         {
             let code = match fault.action {
+                FaultAction::Truncate => {
+                    truncate = true;
+                    None
+                }
+                FaultAction::Malformed => return Outcome::Garbled,
                 FaultAction::Servfail => Some(ResponseCode::ServFail),
                 FaultAction::Refused => Some(ResponseCode::Refused),
                 FaultAction::Nxdomain => Some(ResponseCode::NXDomain),
@@ -177,6 +203,9 @@ impl Engine {
                     answer.code = ResponseCode::ServFail;
                 }
             }
+        }
+        if truncate {
+            return Outcome::Truncated(answer);
         }
         Outcome::Reply(answer)
     }

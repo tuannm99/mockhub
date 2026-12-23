@@ -75,9 +75,10 @@ cargo run -p mockhub-server               # = `mockhub all`: web + các service 
 cargo run -p mockhub-server -- web        # chỉ web (cũng có: mail | dns | sms | api)
 cargo run -p mockhub-server -- -c path/to/config.toml all
 
-cargo test --workspace
+cargo test --workspace                    # gồm test chạy cả binary trên cổng trống (apps/mockhub-server/tests)
 cargo clippy --workspace --all-targets
 cargo fmt --all
+MOCKHUB_LOG_FORMAT=json cargo run -p mockhub-server   # log một dòng JSON mỗi sự kiện (mặc định: dạng đọc)
 ```
 
 ### Web UI (Dioxus fullstack, CSR)
@@ -211,7 +212,7 @@ chạy chung thì đặt admin token (mục "Xác thực"); muốn giới hạn 
 | `GET /v1/dns/records` | liệt kê record |
 | `POST /v1/dns/records` | thêm `{name, type, value, ttl?, replace?}`; `replace` thay mọi record cùng tên + loại |
 | `DELETE /v1/dns/records?name=&type=` / `/v1/dns/records/{id}` | xoá |
-| `GET/POST /v1/dns/faults`, `DELETE /v1/dns/faults[/{id}]` | `{name, kind?, action, delayMs?, rate?}`; `action`: `servfail`, `refused`, `nxdomain`, `formerr`, `notimp`, `timeout`, `delay`; `delay` cần `delayMs` 1-60000, action khác không được có `delayMs`; `rate` 1-100 (% truy vấn bị áp lỗi, mặc định 100); một tên + loại chỉ có một fault |
+| `GET/POST /v1/dns/faults`, `DELETE /v1/dns/faults[/{id}]` | `{name, kind?, action, delayMs?, rate?}`; `action`: `servfail`, `refused`, `nxdomain`, `formerr`, `notimp`, `timeout`, `delay`, `truncate` (qua UDP: cờ TC, không câu trả lời, client hỏi lại bằng TCP), `malformed` (gói trả lời hỏng cú pháp, giữ ID); `delay` cần `delayMs` 1-60000, action khác không được có `delayMs`; `rate` 1-100 (% truy vấn bị áp lỗi, mặc định 100); một tên + loại chỉ có một fault |
 | `GET /v1/mail/messages?to=&limit=` | thư, mới nhất trước; `to` khớp mọi người nhận (cả CC/BCC) |
 | `GET /v1/mail/messages/latest?to=` / `/{id}` | một thư (`404` khi chưa có) |
 | `DELETE /v1/mail/messages` | xoá thư |
@@ -343,6 +344,12 @@ giả hay `/.well-known/...` của một site. Một stub (JSON, thêm bằng UI
   đọc ở UI hoặc `GET /v1/http/requests`. Body request tối đa 1 MiB (`413` nếu quá).
 - **Tắt, sửa, thay**: UI có nút Tắt/Bật, Sửa; REST `PUT /v1/stubs/{id}` thay stub (bộ đếm về 0). Stub tắt (`"enabled": false`) không được thử.
 - **Body nhị phân**: `"bodyBase64"` thay cho `"body"` (không dùng cả hai).
+- **Body từ file**: `"bodyFile": "users/1.json"` đọc file trong `http_mock.files_dir` lúc trả (sửa file là đổi response,
+  không sửa stub); đường dẫn tương đối, không `..`, symlink ra ngoài thư mục bị từ chối; tối đa 10 MiB; `Content-Type`
+  đoán theo đuôi nếu stub không đặt. Không đặt `files_dir` thì `bodyFile` trả `500 body_file`. Không dùng cùng `body`/`bodyBase64`.
+- **Chậm dần**: `"drip": {"chunkBytes": 64, "intervalMs": 500}` gửi body từng đoạn (đoạn đầu ngay), `Content-Length`
+  vẫn đúng: test timeout khi đọc body hay client đọc streaming. `chunkBytes` 1-65536, `intervalMs` 1-30000, tổng thời gian
+  theo body đã biết tối đa 120 giây; không đi cùng `fault`.
 - Giới hạn: tối đa 1000 stub, 50 response mỗi stub, body response 1 MiB; status 200-599; header `content-length`,
   `transfer-encoding`, `connection`, `upgrade` do server tự đặt nên không cho khai.
 

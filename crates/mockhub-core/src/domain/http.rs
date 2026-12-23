@@ -123,6 +123,13 @@ pub struct StubResponse {
     /// Body nhị phân (base64 chuẩn); dùng thay `body`, không dùng cả hai.
     #[serde(default)]
     pub body_base64: Option<String>,
+    /// Body đọc từ file, đường dẫn tương đối trong `http_mock.files_dir`; dùng thay `body`/`bodyBase64`.
+    /// Đọc lúc trả, nên sửa file là đổi response mà không sửa stub.
+    #[serde(default)]
+    pub body_file: Option<String>,
+    /// Gửi body từng đoạn, cách nhau một khoảng: response chậm dần (test timeout đọc body, streaming).
+    #[serde(default)]
+    pub drip: Option<Drip>,
     /// Chờ trước khi trả, mili giây.
     #[serde(default)]
     pub delay_ms: u64,
@@ -138,10 +145,20 @@ impl Default for StubResponse {
             headers: BTreeMap::new(),
             body: String::new(),
             body_base64: None,
+            body_file: None,
+            drip: None,
             delay_ms: 0,
             fault: None,
         }
     }
+}
+
+/// Body gửi `chunk_bytes` byte một lần, cách nhau `interval_ms`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Drip {
+    pub chunk_bytes: usize,
+    pub interval_ms: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

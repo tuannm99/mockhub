@@ -28,3 +28,8 @@ axum.workspace = true
 dioxus = { workspace = true, features = ["server"] }
 clap.workspace = true
 
+
+[dev-dependencies]
+reqwest.workspace = true
+serde_json.workspace = true
+hickory-proto.workspace = true

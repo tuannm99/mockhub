@@ -67,9 +67,18 @@ fn resolve_public_dir() -> Option<PathBuf> {
 }
 
 async fn run(public_dir: Option<PathBuf>) -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
-        .init();
+    // `MOCKHUB_LOG_FORMAT=json`: một dòng JSON mỗi sự kiện (cho log collector); mặc định dạng đọc.
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
+    let json = std::env::var("MOCKHUB_LOG_FORMAT").is_ok_and(|f| f.eq_ignore_ascii_case("json"));
+    if json {
+        tracing_subscriber::fmt()
+            .json()
+            .with_current_span(false)
+            .with_env_filter(filter)
+            .init();
+    } else {
+        tracing_subscriber::fmt().with_env_filter(filter).init();
+    }
 
     let cli = Cli::parse();
     let cfg = Config::load(cli.config.as_deref())?;

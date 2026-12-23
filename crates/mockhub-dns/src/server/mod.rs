@@ -14,9 +14,26 @@ const TCP_IDLE: Duration = Duration::from_secs(30);
 /// Cỡ gói UDP khi client không khai EDNS (RFC 1035).
 const CLASSIC_UDP: usize = 512;
 
+/// Thứ gửi lại cho client.
+pub enum Wire {
+    /// Câu trả lời; `truncate`: qua UDP chỉ gửi gói có cờ TC (fault `truncate`).
+    Message { message: Message, truncate: bool },
+    /// Gói hỏng cú pháp (fault `malformed`).
+    Garbage(Vec<u8>),
+}
+
+/// Một gói trả lời hỏng: đúng ID và cờ trả lời để client nhận nó là câu trả lời, khai một câu hỏi và
+/// một câu trả lời nhưng tên trong câu hỏi bị cắt giữa chừng.
+pub fn garbage(id: u16) -> Vec<u8> {
+    let [hi, lo] = id.to_be_bytes();
+    vec![
+        hi, lo, 0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 0, 7, b'b', b'r', b'o',
+    ]
+}
+
 /// Trả lời một gói hỏi đã parse (dùng chung cho UDP, TCP và DoH RFC 8484).
 /// `None` = không gửi gì (không phải câu hỏi, hoặc fault `timeout`).
-pub async fn answer_message(engine: &Engine, proto: &str, query: &Message) -> Option<Message> {
+pub async fn answer_message(engine: &Engine, proto: &str, query: &Message) -> Option<Wire> {
     if query.metadata.message_type != MessageType::Query {
         return None;
     }
@@ -26,29 +43,63 @@ pub async fn answer_message(engine: &Engine, proto: &str, query: &Message) -> Op
     response.edns = query.edns.clone();
     let [question] = query.queries.as_slice() else {
         response.metadata.response_code = ResponseCode::FormErr;
-        return Some(response);
+        return Some(Wire::Message {
+            message: response,
+            truncate: false,
+        });
     };
     response.add_query(question.clone());
     let name = question.name.to_ascii();
-    match engine.lookup(proto, &name, question.query_type).await {
+    let (answer, truncate) = match engine.lookup(proto, &name, question.query_type).await {
         Outcome::Drop => return None,
-        Outcome::Reply(answer) => {
-            response.metadata.authoritative = answer.source == Source::Mock;
-            response.metadata.response_code = answer.code;
-            response.add_answers(answer.records);
-        }
-    }
-    Some(response)
+        Outcome::Garbled => return Some(Wire::Garbage(garbage(query.metadata.id))),
+        Outcome::Reply(answer) => (answer, false),
+        Outcome::Truncated(answer) => (answer, true),
+    };
+    response.metadata.authoritative = answer.source == Source::Mock;
+    response.metadata.response_code = answer.code;
+    response.add_answers(answer.records);
+    Some(Wire::Message {
+        message: response,
+        truncate,
+    })
 }
 
 /// Gói trả lời cùng cỡ UDP tối đa mà client nhận được.
-async fn reply(engine: &Engine, proto: &str, packet: &[u8]) -> Option<(Message, usize)> {
+async fn reply(engine: &Engine, proto: &str, packet: &[u8]) -> Option<(Wire, usize)> {
     let query = Message::from_vec(packet).ok()?;
     let max_udp = query
         .edns
         .as_ref()
         .map_or(CLASSIC_UDP, |_| usize::from(query.max_payload()));
     Some((answer_message(engine, proto, &query).await?, max_udp))
+}
+
+/// Byte gửi qua UDP: quá cỡ, hoặc fault `truncate`, thì gói có cờ TC để client hỏi lại bằng TCP.
+fn udp_bytes(wire: Wire, max: usize) -> Option<Vec<u8>> {
+    match wire {
+        Wire::Garbage(bytes) => Some(bytes),
+        Wire::Message {
+            message,
+            truncate: true,
+        } => message.truncate().to_vec().ok(),
+        Wire::Message { message, .. } => match message.to_vec() {
+            Ok(bytes) if bytes.len() > max => message.truncate().to_vec().ok(),
+            Ok(bytes) => Some(bytes),
+            Err(e) => {
+                tracing::warn!("dns encode: {e}");
+                None
+            }
+        },
+    }
+}
+
+/// Byte gửi qua TCP và DoH: câu trả lời đủ (TC chỉ có nghĩa với UDP).
+pub fn stream_bytes(wire: Wire) -> Option<Vec<u8>> {
+    match wire {
+        Wire::Garbage(bytes) => Some(bytes),
+        Wire::Message { message, .. } => message.to_vec().ok(),
+    }
 }
 
 pub async fn serve_udp(socket: UdpSocket, engine: Engine) -> std::io::Result<()> {
@@ -66,21 +117,13 @@ pub async fn serve_udp(socket: UdpSocket, engine: Engine) -> std::io::Result<()>
         let (socket, engine, packet) = (socket.clone(), engine.clone(), buf[..len].to_vec());
         // Mỗi gói một task: fault `delay` không được chặn các câu hỏi khác.
         tokio::spawn(async move {
-            let Some((response, max)) = reply(&engine, "udp", &packet).await else {
+            let Some((wire, max)) = reply(&engine, "udp", &packet).await else {
                 return;
             };
-            let encoded = match response.to_vec() {
-                // Quá cỡ: bật TC để client hỏi lại bằng TCP.
-                Ok(bytes) if bytes.len() > max => response.truncate().to_vec(),
-                other => other,
-            };
-            match encoded {
-                Ok(bytes) => {
-                    if let Err(e) = socket.send_to(&bytes, peer).await {
-                        tracing::warn!("dns udp send to {peer}: {e}");
-                    }
-                }
-                Err(e) => tracing::warn!("dns encode: {e}"),
+            if let Some(bytes) = udp_bytes(wire, max)
+                && let Err(e) = socket.send_to(&bytes, peer).await
+            {
+                tracing::warn!("dns udp send to {peer}: {e}");
             }
         });
     }
@@ -96,10 +139,10 @@ async fn serve_connection(mut stream: TcpStream, engine: Engine) -> std::io::Res
             Ok(read) => read?,
             Err(_) => return Ok(()),
         };
-        let Some((response, _)) = reply(&engine, "tcp", &packet).await else {
+        let Some((wire, _)) = reply(&engine, "tcp", &packet).await else {
             continue;
         };
-        let Ok(bytes) = response.to_vec() else {
+        let Some(bytes) = stream_bytes(wire) else {
             return Ok(());
         };
         let Ok(len) = u16::try_from(bytes.len()) else {

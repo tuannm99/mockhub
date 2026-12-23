@@ -18,7 +18,10 @@ Kiến trúc tổng quan: mục "Kiến trúc" trong [README.md](README.md).
 - ✅ DoH RFC 8484, log truy vấn DNS (REST + UI), forward tùy chọn lên resolver thật (2026-11-27).
 - ✅ Admin token cho REST, web UI, IMAP, POP3 (2026-11-27).
 - ✅ Trang Mail và DNS (record, lỗi giả lập, tra thử, log), số liệu Mail/DNS ở Home (2026-11-27).
-- 🟡 SMS: chỉ là khung — bind cổng, trả 501. Trang SMS và API Mock là dữ liệu mẫu.
+- ✅ SMS: nhận qua HTTP (JSON hoặc dạng Twilio), trang SMS, REST (Phase 3).
+- ✅ HTTP mock kiểu WireMock (Phase 4), body từ file và trả chậm dần (2026-12-23).
+- ✅ DNS: fault `truncate` (TC qua UDP) và `malformed` (gói hỏng), test PTR/SOA (2026-12-23).
+- ✅ Test đầu-cuối mail (SMTP → IMAP + POP3) và test chạy cả binary trên cổng trống; log JSON (2026-12-23).
 
 ## Phạm vi đã chốt
 
@@ -33,39 +36,39 @@ Thứ tự làm: DNS → Mail → SMS → HTTP mock (đúng thứ tự ưu tiên
 
 ## Phase 1 — DNS đủ để mock mọi case
 
-> 2026-11-27: phần lớn đã xong, gồm TTL, lỗi giả lập và log truy vấn trên UI. Còn: tỉ lệ lỗi chập chờn, gói sai cú
-> pháp. Reverse `PTR` và `SOA` đi qua bộ parse chung nhưng chưa có test.
+> 2026-12-23: xong. Tỉ lệ lỗi chập chờn (`rate`), TCP, TC khi quá cỡ hoặc theo fault `truncate`, gói hỏng (`malformed`),
+> test cho PTR (v4, v6) và SOA.
 
 Mục tiêu: `dig @127.0.0.1 -p 5353 <tên> <loại>` cho ra đúng tình huống đã cấu hình trên UI/DB.
 
 **Loại record** (mở rộng `kind`, thêm `ttl`, `priority` cho MX/SRV):
 - ✅ `A`, `AAAA`, `CNAME`, `MX`, `TXT`, `NS`, `PTR`, `SRV`, `CAA`, `SOA`.
-- 🟡 Nhiều record cùng tên + loại (round-robin), TTL tuỳ chỉnh, chuỗi CNAME (và vòng lặp CNAME để test client).
+- ✅ Nhiều record cùng tên + loại, TTL tuỳ chỉnh, chuỗi CNAME (vòng lặp CNAME trả `SERVFAIL` như resolver thật).
 - ✅ Wildcard (`*.app.test`), tên có ký tự hoa/thường, reverse (`in-addr.arpa`) cho PTR.
 
 **Tình huống lỗi/bất thường** (bảng luật `dns_rules`: khớp tên [exact/wildcard] + loại → hành vi):
 - ✅ `NXDOMAIN`, `NODATA` (tên có nhưng không có loại đó), `SERVFAIL`, `REFUSED`.
-- 🟡 Không trả lời (timeout), trả lời **chậm** (`delay_ms`), trả lời chập chờn (tỉ lệ lỗi %).
-- 🟡 Cắt gói (**TC bit**) để client chuyển sang TCP → cần nghe cả **TCP lẫn UDP** (hiện chỉ có UDP).
-- ⬜ Gói lỗi cú pháp (malformed) để test client xử lý (tuỳ chọn).
+- ✅ Không trả lời (timeout), trả lời **chậm** (`delay_ms`), trả lời chập chờn (`rate` %), `FORMERR`, `NOTIMP`.
+- ✅ Cắt gói (**TC bit**) khi quá cỡ UDP, hoặc luôn luôn với fault `truncate`; nghe cả **TCP lẫn UDP**.
+- ✅ Gói lỗi cú pháp: fault `malformed` (đúng ID, phần câu hỏi bị cắt).
 - ✅ Tên không có trong DB: mặc định `NXDOMAIN` (quyết định forward hay không: xem câu hỏi mở).
 
 **Kỹ thuật**
-- 🟡 `mockhub-dns` nhận `Arc<dyn Storage>`, tra `DnsRecordRepo` + `DnsRuleRepo` mỗi query (SQLite local đủ nhanh); dùng `hickory-server`.
-- 🟡 Validate `kind`/`value` khi tạo (parse thử thành `RData`), báo lỗi rõ cho UI.
-- 🟡 UI: bảng record (đã có, mở rộng cột TTL/priority) + trang quản lý luật lỗi; log query gần đây (tên, loại, hành vi đã áp) để debug.
-- 🟡 Test: tạo record/luật qua `Storage`, gửi query UDP/TCP thật, kiểm tra response và độ trễ.
+- ✅ `mockhub-dns` nhận `Arc<dyn Storage>`, tra record và fault mỗi query; dùng `hickory-proto` (không cần `hickory-server`).
+- ✅ Validate `kind`/`value` khi tạo (parse thử thành `RData`), báo lỗi rõ cho UI và REST.
+- ✅ UI: bảng record có TTL, trang fault, log query gần đây, "tra thử".
+- ✅ Test: tạo record/fault qua `Storage`, gửi query UDP/TCP thật, kiểm tra response, TC, gói hỏng.
 
 ## Phase 2 — Mail (SMTP nhận; IMAP + POP3 đọc; UI xem đủ)
 
-> 2026-11-27: SMTP, lưu trữ, IMAP, POP3 và UI đã xong. Còn: file đính kèm (vẫn nằm trong `raw`: chưa tách, chưa liệt
-> kê/tải trên UI, `BODYSTRUCTURE` của IMAP chưa mô tả MIME thật), xoá từng thư trên UI.
+> 2026-12-23: xong. File đính kèm liệt kê và tải trên UI, `BODYSTRUCTURE` mô tả cây MIME thật, xoá từng thư, test
+> đầu-cuối.
 
 Mục tiêu: app gửi SMTP tới `:2525`; đọc được bằng client IMAP (`:1143`) **hoặc** POP3 (`:1110`, mới); UI hiển thị đúng như một hộp thư.
 
 **Lưu trữ** (migration mới):
-- 🟡 `mails`: `message_id`, `envelope_from`, `from`, `subject`, `raw` (nguyên văn), `text`, `html`, `received_at`, `read`.
-- 🟡 `mail_recipients`: `mail_id`, `kind` (`to`/`cc`/`bcc`), `address`. **BCC không có trong header** — suy ra từ envelope
+- ✅ `mails`: người gửi phong bì, tiêu đề, `raw` (nguyên văn), `text`, `html`, thời điểm nhận, đã đọc.
+- ✅ `mail_recipients`: `mail_id`, `kind` (`to`/`cc`/`bcc`), `address`. **BCC không có trong header** — suy ra từ envelope
   (`RCPT TO` trừ các địa chỉ đã thấy ở `To`/`Cc`), nên SMTP phải ghi lại envelope, không chỉ parse header.
 - ✅ File đính kèm: không có bảng riêng, đọc ra từ `raw` khi liệt kê hoặc tải (`mime::attachments`).
 
@@ -82,7 +85,8 @@ Mục tiêu: app gửi SMTP tới `:2525`; đọc được bằng client IMAP (`
 - ✅ **An toàn khi hiển thị HTML**: render trong `<iframe sandbox srcdoc=...>` (không script, không submit form), không nhúng HTML mail vào DOM của UI; tuỳ chọn chặn ảnh từ xa.
 - ✅ Tải file đính kèm cần **route axum riêng** (trả byte + `Content-Disposition`), vì server function chỉ trả JSON; merge vào router của `mockhub web`.
 - ✅ Xoá mail, đánh dấu đã đọc, tự làm mới danh sách.
-- ⬜ Test: gửi mail (có HTML + file đính kèm + CC/BCC) qua SMTP thật, đọc lại bằng cả IMAP lẫn POP3, so sánh nội dung.
+- ✅ Test: gửi mail (có HTML + file đính kèm + CC/BCC) qua SMTP thật, đọc lại bằng cả IMAP lẫn POP3, so từng byte
+  (`crates/mockhub-mail/tests/end_to_end.rs`).
 
 ## Phase 3 — SMS (thu gọn)
 
@@ -100,7 +104,8 @@ Mục tiêu: app của bạn gọi `http://localhost:8082/...` và nhận respon
 
 **Mô hình** (kiểu WireMock):
 - ✅ **Stub** = điều kiện khớp + response. Khớp theo: method, đường dẫn (exact / prefix / regex / có tham số `{id}`), query, header, body (exact / chứa / JSON path).
-- ✅ Response: status, header, body (text, JSON hoặc base64; chưa đọc từ file), **độ trễ** (`delay_ms`), tuỳ chọn lỗi (`timeout` và `reset` (cắt giữa body); chậm dần chưa làm).
+- ✅ Response: status, header, body (text, JSON, base64 hoặc **file** `bodyFile`), **độ trễ** (`delay_ms`), lỗi (`timeout`,
+  `reset` cắt giữa body), **chậm dần** (`drip`: từng đoạn cách nhau một khoảng).
 - ✅ Ưu tiên khi nhiều stub cùng khớp (`priority`, mới hơn thắng); không stub nào khớp → `404` kèm gợi ý stub gần nhất.
 - ✅ Template đơn giản trong response (lấy `{{request.path.id}}`, `{{request.body.x}}`), và **kịch bản** nhiều bước (lần gọi 1 trả A, lần 2 trả B) để test retry.
 - ✅ **Nhật ký request**: lưu mọi request đã nhận (kèm stub nào khớp / không khớp) để xem và assert.
@@ -116,16 +121,16 @@ Mục tiêu: app của bạn gọi `http://localhost:8082/...` và nhận respon
 
 - ✅ **`mockhub-api`**: dùng cho REST admin của mail, DNS, HTTP mock và SMS.
 - ✅ CI (`.github/workflows/ci.yml`: build, `cargo test`, `clippy -D warnings`, `fmt --check`, `npm run css:check`, build Docker).
-- ⬜ Test tích hợp: chạy server thật trên cổng ngẫu nhiên, đi qua SMTP/DNS/HTTP.
-- ⬜ Postgres backend (khi cần): xem "Chuyển sang Postgres" trong [how-to](docs/how-to-implement.md).
-- ⬜ Quan sát: log có cấu trúc, (đã có `/health` ở cổng API và SMS), (tuỳ chọn) metrics.
+- ✅ Test tích hợp: chạy binary `mockhub` thật trên cổng trống, đi qua SMTP, DNS, HTTP mock, SMS và REST
+  (`apps/mockhub-server/tests/whole_server.rs`).
+- ⬜ Postgres backend (khi cần): xem "Chuyển sang Postgres" trong [how-to](docs/how-to-implement.md). Câu hỏi mở 6.
+- ✅ Quan sát: `MOCKHUB_LOG_FORMAT=json` cho log một dòng JSON mỗi sự kiện; `/health` ở cổng API và SMS. Metrics: chưa (tuỳ chọn).
 - ✅ Xác thực UI/API nếu hub chạy ngoài máy dev (admin token; chưa có TLS).
 - ⬜ Dọn nợ kỹ thuật (bên dưới).
 
 ## Nợ kỹ thuật đã biết
 
 - `Routable` derive sinh mã mà rustc coi là không tới được: tắt bằng `#![allow(unreachable_code)]` ở `app.rs`.
-- `web()` tự mở storage; khi `mail/dns/sms` cần storage thì nên mở **một lần** ở `run()` rồi truyền `Arc<dyn Storage>` xuống.
 - `dx` lần đầu tải `wasm-bindgen`/`wasm-opt` từ GitHub: mạng private cần mirror hoặc cài sẵn.
 - Docker build chậm (compile server + wasm); cache dựa vào `cargo-chef`, đổi `Cargo.toml` là build lại nhiều.
 

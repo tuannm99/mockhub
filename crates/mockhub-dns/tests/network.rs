@@ -175,3 +175,81 @@ async fn an_upstream_that_does_not_answer_is_servfail() {
         (ResponseCode::ServFail, Source::Upstream)
     );
 }
+
+/// Fault `truncate` (cờ TC qua UDP, đủ qua TCP) và `malformed` (gói hỏng, đúng ID).
+#[tokio::test]
+async fn faults_can_truncate_over_udp_and_send_a_garbled_reply() {
+    let storage = mockhub_storage::connect("sqlite::memory:").await.unwrap();
+    add(storage.as_ref(), "tc.test", "A", "127.0.0.7").await;
+    for (name, action) in [
+        ("tc.test", FaultAction::Truncate),
+        ("bad.test", FaultAction::Malformed),
+    ] {
+        let fault = NewDnsFault {
+            name: name.into(),
+            kind: None,
+            action,
+            delay_ms: 0,
+            rate: 100,
+        };
+        storage.create_dns_fault(fault).await.unwrap();
+    }
+    let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let udp_addr = udp.local_addr().unwrap();
+    let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let tcp_addr = tcp.local_addr().unwrap();
+    tokio::spawn(serve_udp(udp, Engine::new(storage.clone())));
+    tokio::spawn(serve_tcp(tcp, Engine::new(storage.clone())));
+    let wait = Duration::from_secs(3);
+
+    let packet = query(21, "tc.test.", RecordType::A);
+    let got = ask_udp(udp_addr, &packet, wait).await.unwrap();
+    assert!(
+        got.metadata.truncation,
+        "small enough, truncated all the same"
+    );
+    assert!(got.answers.is_empty());
+    let mut stream = TcpStream::connect(tcp_addr).await.unwrap();
+    stream.write_u16(packet.len() as u16).await.unwrap();
+    stream.write_all(&packet).await.unwrap();
+    let mut reply = vec![0u8; usize::from(stream.read_u16().await.unwrap())];
+    stream.read_exact(&mut reply).await.unwrap();
+    let got = Message::from_vec(&reply).unwrap();
+    assert!(!got.metadata.truncation);
+    assert_eq!(got.answers[0].data.to_string(), "127.0.0.7");
+
+    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    socket
+        .send_to(&query(0x1234, "bad.test.", RecordType::A), udp_addr)
+        .await
+        .unwrap();
+    let mut buf = vec![0u8; 512];
+    let (len, _) = tokio::time::timeout(wait, socket.recv_from(&mut buf))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        &buf[..2],
+        &[0x12, 0x34],
+        "the client matches it to its question"
+    );
+    assert!(
+        Message::from_vec(&buf[..len]).is_err(),
+        "and fails to parse it"
+    );
+
+    let engine = Engine::new(storage.clone());
+    assert!(matches!(
+        engine.lookup("udp", "bad.test", RecordType::A).await,
+        Outcome::Garbled
+    ));
+    let truncated = engine.lookup("udp", "tc.test", RecordType::A).await;
+    assert!(matches!(truncated, Outcome::Truncated(_)));
+    assert_eq!(truncated.answer().map(|a| a.records.len()), Some(1));
+    let log = storage.list_dns_queries(10).await.unwrap();
+    assert!(
+        log.iter()
+            .any(|q| q.entry.rcode == "MALFORMED" && q.entry.source == Source::Fault.as_str())
+    );
+    assert!(log.iter().any(|q| q.entry.rcode == "NOERROR TC"));
+}

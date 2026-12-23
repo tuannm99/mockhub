@@ -1,4 +1,9 @@
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
 
 use axum::{
     Router,
@@ -9,7 +14,7 @@ use axum::{
 };
 use mockhub_core::{
     config::HttpMockConfig,
-    domain::http::{Callback, HttpFault, NewRecordedRequest, Stub},
+    domain::http::{Callback, Drip, HttpFault, NewRecordedRequest, Stub},
     errors::Result,
 };
 use mockhub_storage::Storage;
@@ -18,7 +23,7 @@ use serde_json::json;
 use crate::{
     matcher::{Captures, Miss, Req, explain},
     template::render,
-    validate::MAX_BODY_BYTES,
+    validate::{MAX_BODY_BYTES, MAX_FILE_BYTES},
 };
 
 /// Fault `timeout`: giữ kết nối đủ lâu để client tự bỏ cuộc trước.
@@ -29,26 +34,81 @@ struct App {
     storage: Arc<dyn Storage>,
     log_capacity: u32,
     client: reqwest::Client,
+    /// Thư mục của `bodyFile`, đã đổi sang đường dẫn tuyệt đối; `None` = tắt.
+    files: Option<Arc<PathBuf>>,
 }
 
-pub fn router(storage: Arc<dyn Storage>, log_capacity: u32) -> Router {
+pub fn router(storage: Arc<dyn Storage>, cfg: &HttpMockConfig) -> Router {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap_or_default();
+    let files = cfg
+        .files_dir
+        .as_deref()
+        .filter(|d| !d.trim().is_empty())
+        .and_then(|d| match std::fs::canonicalize(d) {
+            Ok(dir) => Some(Arc::new(dir)),
+            Err(e) => {
+                tracing::warn!("http mock files_dir {d}: {e}; bodyFile is off");
+                None
+            }
+        });
     Router::new().fallback(handle).with_state(App {
         storage,
-        log_capacity,
+        log_capacity: cfg.log_capacity,
         client,
+        files,
     })
 }
 
 pub async fn run(host: &str, cfg: &HttpMockConfig, storage: Arc<dyn Storage>) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(format!("{host}:{}", cfg.port)).await?;
     tracing::info!("http mock listening on http://{host}:{}", cfg.port);
-    axum::serve(listener, router(storage, cfg.log_capacity)).await?;
+    axum::serve(listener, router(storage, cfg)).await?;
     Ok(())
+}
+
+/// Đọc file của `bodyFile` trong `dir`, từ chối thứ đi ra ngoài thư mục (kể cả qua symlink).
+async fn read_body_file(dir: Option<&PathBuf>, name: &str) -> std::result::Result<Vec<u8>, String> {
+    let dir = dir.ok_or("http_mock.files_dir is not set: bodyFile is off")?;
+    crate::validate::body_file(name)?;
+    let path = tokio::fs::canonicalize(dir.join(name))
+        .await
+        .map_err(|e| format!("{name}: {e}"))?;
+    if !path.starts_with(dir.as_path()) {
+        return Err(format!("{name} is outside files_dir"));
+    }
+    let meta = tokio::fs::metadata(&path)
+        .await
+        .map_err(|e| format!("{name}: {e}"))?;
+    if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
+        return Err(format!(
+            "{name}: not a file, or over {MAX_FILE_BYTES} bytes"
+        ));
+    }
+    tokio::fs::read(&path)
+        .await
+        .map_err(|e| format!("{name}: {e}"))
+}
+
+/// Content-Type đoán theo đuôi file, khi stub không đặt.
+fn type_of_file(name: &str) -> &'static str {
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("json") => "application/json",
+        Some("html" | "htm") => "text/html; charset=utf-8",
+        Some("xml") => "application/xml",
+        Some("csv") => "text/csv",
+        Some("txt") => "text/plain; charset=utf-8",
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("svg") => "image/svg+xml",
+        Some("pdf") => "application/pdf",
+        _ => "application/octet-stream",
+    }
 }
 
 fn error(status: StatusCode, code: &str, message: String) -> Response {
@@ -127,7 +187,11 @@ async fn handle(State(app): State<App>, request: Request) -> Response {
             if let Some(cb) = &stub.spec.callback {
                 spawn_callback(&app.client, cb.clone(), req.clone(), captures.clone());
             }
-            (build(spec, &req, &captures), Some(stub.id), spec.status)
+            (
+                build(spec, &req, &captures, app.files.clone()),
+                Some(stub.id),
+                spec.status,
+            )
         }
         None => (no_match(&stubs, &req), None, StatusCode::NOT_FOUND.as_u16()),
     };
@@ -150,6 +214,7 @@ fn build(
     spec: &mockhub_core::domain::http::StubResponse,
     req: &Req,
     captures: &Captures,
+    files: Option<Arc<PathBuf>>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Response> + Send>> {
     use base64::Engine as _;
     let raw: Option<Vec<u8>> = spec.body_base64.as_deref().and_then(|b| {
@@ -163,10 +228,18 @@ fn build(
         .iter()
         .map(|(k, v)| (k.clone(), render(v, req, captures)))
         .collect();
-    let (status, delay, fault) = (spec.status, spec.delay_ms, spec.fault);
+    let (status, delay, fault, drip) = (spec.status, spec.delay_ms, spec.fault, spec.drip);
+    let file = spec.body_file.clone();
     Box::pin(async move {
         if delay > 0 {
             tokio::time::sleep(Duration::from_millis(delay)).await;
+        }
+        let mut raw = raw;
+        if let Some(name) = &file {
+            match read_body_file(files.as_deref(), name).await {
+                Ok(bytes) => raw = Some(bytes),
+                Err(why) => return error(StatusCode::INTERNAL_SERVER_ERROR, "body_file", why),
+            }
         }
         if fault == Some(HttpFault::Timeout) {
             tokio::time::sleep(HOLD).await;
@@ -187,9 +260,10 @@ fn build(
                 .insert(header::CONTENT_LENGTH, HeaderValue::from(all.len()));
             return response;
         }
-        let mut response = Response::new(match &raw {
-            Some(bytes) => Body::from(bytes.clone()),
-            None => Body::from(body.clone()),
+        let bytes = raw.unwrap_or_else(|| body.clone().into_bytes());
+        let mut response = Response::new(match drip {
+            Some(drip) => Body::new(DripBody::new(bytes, drip)),
+            None => Body::from(bytes),
         });
         *response.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
         let mut has_type = false;
@@ -205,10 +279,10 @@ fn build(
         }
         if !has_type {
             let json = matches!(body.trim_start().chars().next(), Some('{' | '['));
-            let kind = if json {
-                "application/json"
-            } else {
-                "text/plain; charset=utf-8"
+            let kind = match &file {
+                Some(name) => type_of_file(name),
+                None if json => "application/json",
+                None => "text/plain; charset=utf-8",
             };
             response
                 .headers_mut()
@@ -216,6 +290,54 @@ fn build(
         }
         response
     })
+}
+
+/// Body gửi từng đoạn, đoạn đầu ngay, các đoạn sau cách nhau `interval` (fault "chậm dần").
+struct DripBody {
+    chunks: VecDeque<axum::body::Bytes>,
+    interval: Duration,
+    wait: Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
+}
+
+impl DripBody {
+    fn new(bytes: Vec<u8>, drip: Drip) -> Self {
+        let all = axum::body::Bytes::from(bytes);
+        let size = drip.chunk_bytes.max(1);
+        let chunks = (0..all.len())
+            .step_by(size)
+            .map(|i| all.slice(i..(i + size).min(all.len())))
+            .collect();
+        Self {
+            chunks,
+            interval: Duration::from_millis(drip.interval_ms),
+            wait: None,
+        }
+    }
+}
+
+impl http_body::Body for DripBody {
+    type Data = axum::body::Bytes;
+    type Error = std::io::Error;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<std::result::Result<http_body::Frame<Self::Data>, Self::Error>>>
+    {
+        if let Some(wait) = self.wait.as_mut() {
+            std::task::ready!(wait.as_mut().poll(cx));
+        }
+        let Some(chunk) = self.chunks.pop_front() else {
+            return std::task::Poll::Ready(None);
+        };
+        let interval = self.interval;
+        self.wait = (!self.chunks.is_empty()).then(|| Box::pin(tokio::time::sleep(interval)));
+        std::task::Poll::Ready(Some(Ok(http_body::Frame::data(chunk))))
+    }
+
+    fn size_hint(&self) -> http_body::SizeHint {
+        http_body::SizeHint::with_exact(self.chunks.iter().map(|c| c.len() as u64).sum())
+    }
 }
 
 /// Body gửi nửa đầu rồi báo lỗi IO, để hyper bỏ kết nối thay vì kết thúc êm.
