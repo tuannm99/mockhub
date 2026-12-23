@@ -8,6 +8,12 @@ pub const MAX_RESPONSES: usize = 50;
 pub const MAX_BODY_BYTES: usize = 1 << 20;
 pub const MAX_DELAY_MS: u64 = 30_000;
 pub const MAX_CALLBACK_DELAY_MS: u64 = 60_000;
+/// File của `bodyFile` lớn nhất trả được.
+pub const MAX_FILE_BYTES: u64 = 10 << 20;
+/// Đoạn lớn nhất của `drip`.
+pub const MAX_DRIP_CHUNK: usize = 64 << 10;
+/// Tổng thời gian chờ của `drip` theo cỡ body đã biết (body, bodyBase64).
+pub const MAX_DRIP_TOTAL_MS: u64 = 120_000;
 const MAX_PAIRS: usize = 50;
 const METHODS: [&str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 /// Header mà framing của HTTP tự lo; cho đặt tay thì response hỏng.
@@ -117,13 +123,62 @@ fn response(i: usize, r: &StubResponse) -> Result<StubResponse, StubError> {
             Err(e) => return bad(format!("{at}.bodyBase64 không phải base64: {e}")),
         }
     }
+    if let Some(file) = &r.body_file {
+        if !r.body.is_empty() || r.body_base64.is_some() {
+            return bad(format!(
+                "{at}: chỉ dùng một trong body, bodyBase64 và bodyFile"
+            ));
+        }
+        body_file(file).map_err(|why| StubError(format!("{at}.bodyFile: {why}")))?;
+    }
     if r.delay_ms > MAX_DELAY_MS {
         return bad(format!("{at}.delayMs tối đa {MAX_DELAY_MS}"));
+    }
+    if let Some(drip) = &r.drip {
+        if r.fault.is_some() {
+            return bad(format!("{at}: drip không đi cùng fault"));
+        }
+        if !(1..=MAX_DRIP_CHUNK).contains(&drip.chunk_bytes) {
+            return bad(format!(
+                "{at}.drip.chunkBytes phải từ 1 đến {MAX_DRIP_CHUNK}"
+            ));
+        }
+        if !(1..=MAX_DELAY_MS).contains(&drip.interval_ms) {
+            return bad(format!("{at}.drip.intervalMs phải từ 1 đến {MAX_DELAY_MS}"));
+        }
+        let known = r
+            .body
+            .len()
+            .max(r.body_base64.as_ref().map_or(0, |b| b.len() * 3 / 4));
+        let chunks = known.div_ceil(drip.chunk_bytes) as u64;
+        if chunks.saturating_sub(1).saturating_mul(drip.interval_ms) > MAX_DRIP_TOTAL_MS {
+            return bad(format!(
+                "{at}.drip: gửi hết body mất quá {MAX_DRIP_TOTAL_MS} ms, tăng chunkBytes hoặc giảm intervalMs"
+            ));
+        }
     }
     Ok(StubResponse {
         headers: headers(&r.headers, &format!("{at}.headers"), true)?,
         ..r.clone()
     })
+}
+
+/// Đường dẫn của `bodyFile`: tương đối, không `..`, không ký tự lạ. File có hay không được kiểm lúc
+/// trả (sửa file không cần sửa stub), và khi đó còn kiểm nó vẫn nằm trong thư mục (symlink).
+pub fn body_file(path: &str) -> Result<(), String> {
+    if path.is_empty() || path.len() > 255 {
+        return Err("phải từ 1 đến 255 ký tự".into());
+    }
+    let relative = std::path::Path::new(path);
+    let plain = relative
+        .components()
+        .all(|c| matches!(c, std::path::Component::Normal(_)));
+    if !plain || path.contains('\\') || path.contains('\0') {
+        return Err(format!(
+            "{path:?} phải là đường dẫn tương đối, không có .. hay /"
+        ));
+    }
+    Ok(())
 }
 
 fn callback(c: &Callback) -> Result<Callback, StubError> {
@@ -291,5 +346,31 @@ mod tests {
             let err = parse(json.clone()).expect_err(&json.to_string());
             assert!(err.0.contains(needle), "{json} -> {err}");
         }
+    }
+
+    #[test]
+    fn a_body_file_and_a_drip_are_checked() {
+        let one = |r: serde_json::Value| parse(serde_json::json!({"responses": [r]}));
+        assert!(one(serde_json::json!({"bodyFile": "users/1.json"})).is_ok());
+        for bad in ["", "../etc/passwd", "/etc/passwd", "a/../b", "a\\b"] {
+            assert!(one(serde_json::json!({"bodyFile": bad})).is_err(), "{bad}");
+        }
+        assert!(one(serde_json::json!({"bodyFile": "a.json", "body": "x"})).is_err());
+        assert!(
+            one(serde_json::json!({"body": "x", "drip": {"chunkBytes": 1, "intervalMs": 10}}))
+                .is_ok()
+        );
+        assert!(one(serde_json::json!({"drip": {"chunkBytes": 0, "intervalMs": 10}})).is_err());
+        assert!(one(serde_json::json!({"drip": {"chunkBytes": 1, "intervalMs": 0}})).is_err());
+        assert!(
+            one(serde_json::json!({"drip": {"chunkBytes": 1, "intervalMs": 10}, "fault": "reset"}))
+                .is_err()
+        );
+        let long = "x".repeat(10_000);
+        assert!(
+            one(serde_json::json!({"body": long, "drip": {"chunkBytes": 1, "intervalMs": 30000}}))
+                .is_err(),
+            "would take hours"
+        );
     }
 }

@@ -6,7 +6,16 @@ use super::*;
 
 async fn setup() -> (Router, Arc<dyn Storage>) {
     let storage = mockhub_storage::connect("sqlite::memory:").await.unwrap();
-    (router(storage.clone(), 3), storage)
+    (
+        router(
+            storage.clone(),
+            &HttpMockConfig {
+                log_capacity: 3,
+                ..HttpMockConfig::default()
+            },
+        ),
+        storage,
+    )
 }
 
 async fn add(storage: &Arc<dyn Storage>, json: serde_json::Value) -> i64 {
@@ -300,5 +309,86 @@ async fn a_reset_fault_cuts_the_body_short() {
     assert!(
         outcome.is_err(),
         "a cut body must surface as an error, got {outcome:?}"
+    );
+}
+
+/// `bodyFile`: đọc lúc trả từ `files_dir`, đoán Content-Type theo đuôi, không ra ngoài thư mục.
+#[tokio::test]
+async fn a_body_is_read_from_a_file_inside_files_dir() {
+    let dir = std::env::temp_dir().join(format!("mockhub-files-{}", std::process::id()));
+    let outside = std::env::temp_dir().join(format!("mockhub-outside-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("users")).unwrap();
+    std::fs::write(dir.join("users/1.json"), "{\"id\":1}").unwrap();
+    std::fs::write(&outside, "secret").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside, dir.join("escape.txt")).unwrap();
+
+    let storage = mockhub_storage::connect("sqlite::memory:").await.unwrap();
+    let cfg = HttpMockConfig {
+        files_dir: Some(dir.to_string_lossy().into_owned()),
+        ..HttpMockConfig::default()
+    };
+    let app = router(storage.clone(), &cfg);
+    for (path, file) in [
+        ("/users/1", "users/1.json"),
+        ("/missing", "users/2.json"),
+        ("/escape", "escape.txt"),
+    ] {
+        add(
+            &storage,
+            serde_json::json!({
+                "request": {"path": {"type": "exact", "value": path}},
+                "responses": [{"bodyFile": file}]
+            }),
+        )
+        .await;
+    }
+    let (status, body, headers) = call(&app, "GET", "/users/1", "").await;
+    assert_eq!((status, body.as_str()), (StatusCode::OK, "{\"id\":1}"));
+    assert_eq!(headers["content-type"], "application/json");
+    // Sửa file là đổi response, không sửa stub.
+    std::fs::write(dir.join("users/1.json"), "{\"id\":2}").unwrap();
+    assert_eq!(call(&app, "GET", "/users/1", "").await.1, "{\"id\":2}");
+    assert_eq!(
+        call(&app, "GET", "/missing", "").await.0,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    #[cfg(unix)]
+    {
+        let (status, body, _) = call(&app, "GET", "/escape", "").await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(
+            !body.contains("secret") && body.contains("outside"),
+            "{body}"
+        );
+    }
+
+    // Không có files_dir thì bodyFile tắt.
+    let (status, body, _) = call(&setup().await.0, "GET", "/users/1", "").await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_file(&outside);
+}
+
+/// `drip`: body tới đủ, nhưng từng đoạn, nên lâu hơn ít nhất (số đoạn - 1) khoảng.
+#[tokio::test]
+async fn a_dripped_body_arrives_whole_but_slowly() {
+    let (app, storage) = setup().await;
+    add(
+        &storage,
+        serde_json::json!({
+            "request": {"path": {"type": "exact", "value": "/slow"}},
+            "responses": [{"body": "abcdefghij", "drip": {"chunkBytes": 3, "intervalMs": 40}}]
+        }),
+    )
+    .await;
+    let started = std::time::Instant::now();
+    let (status, body, headers) = call(&app, "GET", "/slow", "").await;
+    assert_eq!((status, body.as_str()), (StatusCode::OK, "abcdefghij"));
+    assert_eq!(headers["content-length"], "10");
+    assert!(
+        started.elapsed() >= Duration::from_millis(120),
+        "4 chunks, 3 waits: {:?}",
+        started.elapsed()
     );
 }
