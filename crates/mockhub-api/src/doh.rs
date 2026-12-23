@@ -10,7 +10,10 @@ use axum::{
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use hickory_proto::op::{Message, MessageType};
-use mockhub_dns::{Engine, server::answer_message};
+use mockhub_dns::{
+    Engine,
+    server::{answer_message, stream_bytes},
+};
 use serde::Deserialize;
 
 use crate::{ApiError, TIMEOUT_HOLD};
@@ -62,15 +65,15 @@ async fn answer(engine: &Engine, packet: &[u8]) -> Response {
         Ok(q) if q.metadata.message_type == MessageType::Query => q,
         _ => return malformed().into_response(),
     };
-    let Some(response) = answer_message(engine, "doh", &query).await else {
+    let Some(wire) = answer_message(engine, "doh", &query).await else {
         // Fault `timeout`: giữ request để client tự timeout trước.
         tokio::time::sleep(TIMEOUT_HOLD).await;
         return StatusCode::GATEWAY_TIMEOUT.into_response();
     };
-    match response.to_vec() {
-        Ok(bytes) => ([(header::CONTENT_TYPE, CONTENT_TYPE)], bytes).into_response(),
-        Err(e) => {
-            tracing::error!("doh encode: {e}");
+    match stream_bytes(wire) {
+        Some(bytes) => ([(header::CONTENT_TYPE, CONTENT_TYPE)], bytes).into_response(),
+        None => {
+            tracing::error!("doh encode failed");
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
     }

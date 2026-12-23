@@ -211,7 +211,7 @@ chạy chung thì đặt admin token (mục "Xác thực"); muốn giới hạn 
 | `GET /v1/dns/records` | liệt kê record |
 | `POST /v1/dns/records` | thêm `{name, type, value, ttl?, replace?}`; `replace` thay mọi record cùng tên + loại |
 | `DELETE /v1/dns/records?name=&type=` / `/v1/dns/records/{id}` | xoá |
-| `GET/POST /v1/dns/faults`, `DELETE /v1/dns/faults[/{id}]` | `{name, kind?, action, delayMs?, rate?}`; `action`: `servfail`, `refused`, `nxdomain`, `formerr`, `notimp`, `timeout`, `delay`; `delay` cần `delayMs` 1-60000, action khác không được có `delayMs`; `rate` 1-100 (% truy vấn bị áp lỗi, mặc định 100); một tên + loại chỉ có một fault |
+| `GET/POST /v1/dns/faults`, `DELETE /v1/dns/faults[/{id}]` | `{name, kind?, action, delayMs?, rate?}`; `action`: `servfail`, `refused`, `nxdomain`, `formerr`, `notimp`, `timeout`, `delay`, `truncate` (qua UDP: cờ TC, không câu trả lời, client hỏi lại bằng TCP), `malformed` (gói trả lời hỏng cú pháp, giữ ID); `delay` cần `delayMs` 1-60000, action khác không được có `delayMs`; `rate` 1-100 (% truy vấn bị áp lỗi, mặc định 100); một tên + loại chỉ có một fault |
 | `GET /v1/mail/messages?to=&limit=` | thư, mới nhất trước; `to` khớp mọi người nhận (cả CC/BCC) |
 | `GET /v1/mail/messages/latest?to=` / `/{id}` | một thư (`404` khi chưa có) |
 | `DELETE /v1/mail/messages` | xoá thư |

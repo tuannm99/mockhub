@@ -8,8 +8,16 @@ use crate::live::use_live;
 const KINDS: [&str; 10] = [
     "A", "AAAA", "CNAME", "TXT", "MX", "NS", "PTR", "SRV", "CAA", "SOA",
 ];
-const ACTIONS: [&str; 7] = [
-    "servfail", "refused", "nxdomain", "formerr", "notimp", "timeout", "delay",
+const ACTIONS: [&str; 9] = [
+    "servfail",
+    "refused",
+    "nxdomain",
+    "formerr",
+    "notimp",
+    "timeout",
+    "delay",
+    "truncate",
+    "malformed",
 ];
 
 fn rcode_tone(rcode: &str) -> Tone {

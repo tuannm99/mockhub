@@ -178,6 +178,48 @@ mod tests {
     }
 
     #[test]
+    fn reverse_names_answer_ptr_and_a_zone_answers_its_soa() {
+        let z = zone(&[
+            ("9.0.0.127.in-addr.arpa", "PTR", "app.test"),
+            (
+                "1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.ip6.arpa",
+                "PTR",
+                "v6.app.test",
+            ),
+            (
+                "app.test",
+                "SOA",
+                "ns1.app.test. hostmaster.app.test. 2026122301 7200 3600 1209600 300",
+            ),
+        ]);
+        assert_eq!(
+            ask(&z, "9.0.0.127.in-addr.arpa", RecordType::PTR),
+            (
+                ResponseCode::NoError,
+                vec!["9.0.0.127.in-addr.arpa. PTR app.test.".to_owned()]
+            ),
+            "the target is made absolute"
+        );
+        let (code, got) = ask(
+            &z,
+            "1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.ip6.arpa",
+            RecordType::PTR,
+        );
+        assert_eq!((code, got.len()), (ResponseCode::NoError, 1));
+        assert_eq!(
+            ask(&z, "8.0.0.127.in-addr.arpa", RecordType::PTR).0,
+            ResponseCode::NXDomain
+        );
+        let (code, got) = ask(&z, "app.test", RecordType::SOA);
+        assert_eq!(code, ResponseCode::NoError);
+        assert_eq!(got.len(), 1);
+        assert!(
+            got[0].starts_with("app.test. SOA ns1.app.test. hostmaster.app.test. 2026122301"),
+            "{got:?}"
+        );
+    }
+
+    #[test]
     fn nodata_and_nxdomain_differ() {
         let z = zone(&[("_waf-verify.shop.test", "TXT", "token")]);
         assert_eq!(

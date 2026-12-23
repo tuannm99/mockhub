@@ -71,13 +71,20 @@ async fn resolve(State(engine): State<Engine>, Query(question): Query<Question>)
         Err(_) => RecordType::from_str(&wanted.to_ascii_uppercase())
             .map_err(|_| ApiError::invalid(format!("unknown type {wanted}")))?,
     };
-    let Outcome::Reply(answer) = engine.lookup("doh-json", &name, qtype).await else {
-        tokio::time::sleep(TIMEOUT_HOLD).await;
-        return Ok(StatusCode::GATEWAY_TIMEOUT.into_response());
+    let outcome = engine.lookup("doh-json", &name, qtype).await;
+    let truncated = matches!(outcome, Outcome::Truncated(_));
+    let answer = match outcome {
+        Outcome::Reply(answer) | Outcome::Truncated(answer) => answer,
+        // Một gói hỏng không có dạng JSON: báo như một upstream trả rác.
+        Outcome::Garbled => return Ok(StatusCode::BAD_GATEWAY.into_response()),
+        Outcome::Drop => {
+            tokio::time::sleep(TIMEOUT_HOLD).await;
+            return Ok(StatusCode::GATEWAY_TIMEOUT.into_response());
+        }
     };
     let mut body = json!({
         "Status": u16::from(answer.code),
-        "TC": false, "RD": true, "RA": true, "AD": false, "CD": false,
+        "TC": truncated, "RD": true, "RA": true, "AD": false, "CD": false,
         "Question": [{"name": format!("{}.", name.trim_end_matches('.')), "type": u16::from(qtype)}],
     });
     if !answer.records.is_empty() {

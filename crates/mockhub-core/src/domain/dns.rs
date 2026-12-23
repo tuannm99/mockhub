@@ -59,6 +59,10 @@ pub enum FaultAction {
     Timeout,
     /// Trả lời bình thường sau `delay_ms`.
     Delay,
+    /// Qua UDP: gói có cờ TC và không có câu trả lời, để client hỏi lại bằng TCP (TCP, DoH trả đủ).
+    Truncate,
+    /// Gói trả lời hỏng cú pháp (đúng ID, phần câu hỏi bị cắt), để test bộ parse của client.
+    Malformed,
 }
 
 impl FaultAction {
@@ -71,6 +75,8 @@ impl FaultAction {
             Self::Notimp => "notimp",
             Self::Timeout => "timeout",
             Self::Delay => "delay",
+            Self::Truncate => "truncate",
+            Self::Malformed => "malformed",
         }
     }
 
@@ -83,6 +89,8 @@ impl FaultAction {
             Self::Notimp,
             Self::Timeout,
             Self::Delay,
+            Self::Truncate,
+            Self::Malformed,
         ]
         .into_iter()
         .find(|a| a.as_str() == s)
@@ -133,7 +141,8 @@ pub struct NewDnsQuery {
     pub name: String,
     #[serde(rename = "type")]
     pub kind: String,
-    /// `NOERROR`, `NXDOMAIN`, ...; `TIMEOUT` khi không trả lời.
+    /// `NOERROR`, `NXDOMAIN`, ...; `TIMEOUT` khi không trả lời, `MALFORMED` khi gửi gói hỏng, hậu tố ` TC`
+    /// khi fault `truncate` bật cờ TC.
     pub rcode: String,
     /// Số record trong câu trả lời.
     pub answers: u32,
