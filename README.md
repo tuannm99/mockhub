@@ -75,9 +75,10 @@ cargo run -p mockhub-server               # = `mockhub all`: web + các service 
 cargo run -p mockhub-server -- web        # chỉ web (cũng có: mail | dns | sms | api)
 cargo run -p mockhub-server -- -c path/to/config.toml all
 
-cargo test --workspace
+cargo test --workspace                    # gồm test chạy cả binary trên cổng trống (apps/mockhub-server/tests)
 cargo clippy --workspace --all-targets
 cargo fmt --all
+MOCKHUB_LOG_FORMAT=json cargo run -p mockhub-server   # log một dòng JSON mỗi sự kiện (mặc định: dạng đọc)
 ```
 
 ### Web UI (Dioxus fullstack, CSR)
