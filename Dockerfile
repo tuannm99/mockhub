@@ -12,7 +12,8 @@ RUN scripts/web-tools.sh versions > web-tools.env
 
 FROM chef AS builder
 # Toolchain build client wasm: target wasm32, dx và wasm-bindgen đúng phiên bản trong Cargo.lock (cài từ
-# crates.io), wasm-opt từ apt. NO_DOWNLOADS: dx dùng công cụ trong PATH, không tải gì từ GitHub.
+# crates.io), esbuild từ npm registry, wasm-opt từ apt. NO_DOWNLOADS: dx dùng công cụ trong PATH, không tải
+# gì từ GitHub.
 RUN apt-get update && apt-get install -y --no-install-recommends binaryen && rm -rf /var/lib/apt/lists/*
 COPY scripts/web-tools.sh scripts/web-tools.sh
 COPY --from=planner /app/web-tools.env web-tools.env

@@ -103,7 +103,9 @@ export NO_DOWNLOADS=1          # dx dùng công cụ trong PATH, không tự t�
 
 Mạng private: mọi thứ cài từ crates.io (cargo), gói hệ điều hành và, chỉ khi sửa style, npm registry. Không có CDN
 lúc chạy hay lúc build. Không đặt `NO_DOWNLOADS` thì `dx` tự tải `wasm-bindgen`/`wasm-opt` từ GitHub ở lần build đầu.
-Image Docker làm đúng như trên. Nâng `dioxus` trong `Cargo.lock` thì chạy lại `scripts/web-tools.sh install`.
+Image Docker làm đúng như trên. Nâng `dioxus` trong `Cargo.lock` thì chạy lại `scripts/web-tools.sh install` (và sửa
+`ESBUILD_PINNED` trong script nếu `dx` mới ghim bản esbuild khác). `binaryen` của distro quá cũ so với wasm của Rust
+mới thì `dx` báo lỗi `wasm-opt` và giữ file wasm chưa tối ưu: trang vẫn chạy, file lớn hơn (khoảng 2,8 MB).
 
 #### Chạy
 

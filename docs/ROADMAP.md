@@ -138,8 +138,9 @@ Mục tiêu: app của bạn gọi `http://localhost:8082/...` và nhận respon
 - ✅ `Routable` derive sinh mã rustc coi là không tới được: `allow(unreachable_code)` giờ chỉ phủ `route.rs` (chỉ có enum
   route), không phủ component nào. Lỗi ở macro của Dioxus 0.7 (nhánh `CatchAll`); bỏ `allow` khi macro sửa.
 - ✅ `dx` tải `wasm-bindgen`/`wasm-opt` từ GitHub: `scripts/web-tools.sh install` cài `dx` và `wasm-bindgen` đúng phiên
-  bản trong `Cargo.lock` từ crates.io, `wasm-opt` lấy từ gói `binaryen`, `NO_DOWNLOADS=1` cấm `dx` tự tải. Dockerfile
-  làm đúng như vậy (trước đó còn cài `dx` bản `^0.7` bất kỳ, có thể lệch `dioxus`).
+  bản trong `Cargo.lock` từ crates.io, `esbuild` (tarball npm registry, không cần Node), `wasm-opt` lấy từ gói
+  `binaryen`, `NO_DOWNLOADS=1` cấm `dx` tự tải. Dockerfile làm đúng như vậy (trước đó còn cài `dx` bản `^0.7` bất kỳ,
+  có thể lệch `dioxus`). `binaryen` của distro cũ quá thì wasm không được tối ưu (vẫn chạy, lớn hơn).
 - Còn lại: Docker build chậm (compile server + wasm); cache dựa vào `cargo-chef`, đổi `Cargo.toml` là build lại nhiều.
 
 ## Câu hỏi mở (đã chốt, 2026-12)
