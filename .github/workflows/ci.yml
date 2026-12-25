@@ -7,6 +7,19 @@ on:
 jobs:
   rust:
     runs-on: ubuntu-latest
+    # Bộ test chung của storage chạy cả trên Postgres (crates/mockhub-storage/src/contract.rs).
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: mockhub
+          POSTGRES_PASSWORD: mockhub
+          POSTGRES_DB: mockhub
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U mockhub" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      MOCKHUB_TEST_POSTGRES_URL: postgres://mockhub:mockhub@localhost:5432/mockhub
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

@@ -12,7 +12,7 @@ một service chết thì cả process dừng để container restart). Mỗi se
 | Crate (`crates/`)  | Vai trò                                                                                                                | Trạng thái                                                              |
 | ------------------ | ---------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
 | `mockhub-core`     | Config (`config/default.toml` + env), lỗi chung, **kiểu domain thuần** (`domain::dns`...), events. Không phụ thuộc DB/HTTP. | Dùng                                                                    |
-| `mockhub-storage`  | **Trait** truy cập dữ liệu (`DnsRecordRepo`, `DnsFaultRepo`, `MailRepo`, gộp thành `Storage`) + backend SQLite + migration. Xem mục "Storage".       | Dùng (DNS, mail, stub, SMS) |
+| `mockhub-storage`  | **Trait** truy cập dữ liệu (`DnsRecordRepo`, `DnsFaultRepo`, `MailRepo`, gộp thành `Storage`) + backend SQLite (mặc định) và Postgres + migration. Xem mục "Storage". | Dùng (DNS, mail, stub, SMS) |
 | `mockhub-web`      | Web UI **và** API của UI: Dioxus fullstack, **CSR** (client tự dựng trang; server chỉ phát `index.html`), server function trong `api.rs`. Xem mục "Web UI".           | Dùng                                                                    |
 | `mockhub-mail`     | SMTP (nhận) + IMAP/POP3 (đọc); lưu người nhận To/CC/BCC và nguyên văn. Xem mục "Mail".                              | **Dùng được** |
 | `mockhub-dns` | DNS mock UDP+TCP: record theo cú pháp zone file, CNAME, wildcard, NODATA/NXDOMAIN, tình huống lỗi, forward tùy chọn, log truy vấn. Dùng `hickory-proto`. | **Dùng được** |
@@ -158,29 +158,34 @@ npm run css:check     # kiểm tra app.css đã khớp code chưa (thoát lỗi 
 - Không dùng macro `asset!()` cho CSS: server build bằng `cargo` không được `dx` xử lý hậu kỳ nên đường dẫn
   trong HTML sẽ sai. File trong `public/` có đường dẫn cố định (`/app.css`) nên không bị lỗi này.
 
-### Storage (SQLite, có interface để đổi backend)
+### Storage (SQLite mặc định, Postgres tuỳ chọn)
 
 Mặc định dùng **SQLite** (`database.url = "sqlite://data/mockhub.db"`, file + thư mục cha tự tạo, migration tự chạy lúc
 khởi động; `data/` đã gitignore). Dạng URL: `sqlite://data/x.db` (tương đối), `sqlite:///data/x.db` (tuyệt đối),
 `sqlite::memory:` (mất khi tắt, tiện cho test). Override bằng env `MOCKHUB__DATABASE__URL`.
 
-Code ngoài `crates/mockhub-storage` **chỉ biết trait**, không biết SQLite:
+**Postgres** (`postgres://user:pass@host:5432/db`): cho hub dùng chung có sẵn DB, hay nhiều instance trỏ chung một DB.
+DB phải tạo trước; bảng tạo bằng migration lúc khởi động (`migrations/postgres/`, có khoá nên nhiều instance khởi động
+cùng lúc vẫn ổn). Muốn dùng schema riêng: thêm `?options=-c%20search_path%3Dmockhub` vào url. Mật khẩu trong url không
+được ghi ra log. Dữ liệu không tự chuyển giữa SQLite và Postgres.
+
+Code ngoài `crates/mockhub-storage` **chỉ biết trait**, không biết backend:
 
 ```
-mockhub-core::domain   kiểu domain thuần (DnsRecord, NewDnsRecord...)
-mockhub-storage::repo  trait DnsRecordRepo, ... gộp thành `trait Storage`; caller dùng `Arc<dyn Storage>`
-mockhub-storage::sqlite  backend hiện tại (sqlx, migration ở migrations/sqlite/)
-mockhub-storage::connect(url)  chọn backend theo scheme của url (nay chỉ `sqlite:`; scheme khác -> lỗi rõ ràng)
+mockhub-core::domain     kiểu domain thuần (DnsRecord, NewDnsRecord...)
+mockhub-storage::repo    trait DnsRecordRepo, ... gộp thành `trait Storage`; caller dùng `Arc<dyn Storage>`
+mockhub-storage::sqlite  backend mặc định (sqlx, migration ở migrations/sqlite/)
+mockhub-storage::postgres  backend Postgres (migration ở migrations/postgres/)
+mockhub-storage::connect(url)  chọn backend theo scheme (`sqlite:`, `postgres://`; scheme khác -> lỗi rõ ràng)
 ```
 
 - Lỗi dùng `StorageError` (không lộ kiểu của sqlx) nên đổi backend không đụng caller.
 - **Thêm dữ liệu mới**: kiểu domain trong `core` → trait `XxxRepo` trong `repo.rs` (thêm vào supertrait của `Storage`)
-  → implement + migration mới (`migrations/sqlite/000N_*.sql`).
-- **Chuyển sang Postgres sau này**: thêm feature `postgres` cho `sqlx` ở workspace, tạo `src/postgres/` implement các
-  trait (cú pháp SQL khác: `$1`, `BIGSERIAL`...) cùng `migrations/postgres/`, thêm nhánh `postgres://` vào `connect`.
-  Chi tiết ở doc đầu `crates/mockhub-storage/src/lib.rs`. Web/DNS/mail/sms không phải sửa. Dữ liệu cũ không tự chuyển
-  (cần export/import riêng).
-- Test: `cargo test -p mockhub-storage` (dùng SQLite in-memory). Backend mới nên chạy lại đúng bộ kiểm tra CRUD đó.
+  → implement cho **cả hai** backend + migration mới ở cả `migrations/sqlite/` và `migrations/postgres/` → thêm
+  kiểm tra vào bộ test chung `src/contract.rs`.
+- Test: `cargo test -p mockhub-storage` chạy bộ test chung trên SQLite in-memory; đặt
+  `MOCKHUB_TEST_POSTGRES_URL=postgres://...` để chạy cả trên Postgres (mỗi test một schema riêng, xoá sau khi xong).
+  CI chạy cả hai.
 - Docker: DB ở `/data/mockhub.db`, `docker compose` mount volume `mockhub-data` nên dữ liệu giữ qua các lần chạy.
 
 ### Cấu hình

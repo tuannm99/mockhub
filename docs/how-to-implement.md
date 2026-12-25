@@ -369,15 +369,21 @@ npm run css:check      # CI/trước commit: lỗi nếu app.css cũ
 
 Đổi theme: sửa `themes:` trong `styles/input.css`. **Đừng** dùng `asset!()` cho CSS (xem mục 8).
 
-## 7. Chuyển sang Postgres (khi thật sự cần)
+## 7. Postgres (đã làm, 2026-12)
 
-1. `Cargo.toml` workspace: thêm `"postgres"` vào features của `sqlx`.
-2. `crates/mockhub-storage/src/postgres/mod.rs`: struct bọc `PgPool`, `impl` **mọi** repo trait, chạy
-   `sqlx::migrate!("migrations/postgres")`.
-3. `crates/mockhub-storage/migrations/postgres/`: viết lại schema theo Postgres (`BIGSERIAL`, `TIMESTAMPTZ`, tham số `$1` thay `?`).
-4. `lib.rs::connect`: thêm nhánh `url.starts_with("postgres:")`.
-5. Chạy lại **cùng bộ test CRUD** trên Postgres (cần DB test, ví dụ container) rồi đổi `database.url`.
-6. Dữ liệu SQLite cũ không tự chuyển — viết script export/import nếu cần giữ.
+Backend `crates/mockhub-storage/src/postgres/`, schema `migrations/postgres/0001_init.sql` (bằng SQLite 0001-0005 gộp).
+Dùng: `database.url = "postgres://user:pass@host:5432/db"`. Những chỗ khác SQLite cần nhớ khi thêm truy vấn:
+
+- Tham số `$1` thay `?`; `$n::text IS NULL` khi một tham số có thể `NULL` (Postgres cần biết kiểu).
+- `COLLATE NOCASE` không có: so `lower(a) = lower($1)`, index trên `lower(...)`; cờ IMAP không phân biệt hoa thường
+  nhờ unique index trên `lower(flag)`.
+- `INSERT OR IGNORE` thành `... ON CONFLICT DO NOTHING`; `length(blob)` thành `octet_length`.
+- Số nguyên là `BIGINT` để đọc chung `i64`; sqlx Postgres không có `u32`, nên bind `i64::from(x)`.
+- Thời gian lưu dạng chữ cùng định dạng SQLite (`to_char(... 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`).
+- `next_mail_id` đọc `mails_id_seq` (`is_called`), như `sqlite_sequence` bên SQLite: id đã cấp không dùng lại.
+
+Thêm dữ liệu mới thì viết migration cho cả hai backend và thêm kiểm tra vào `src/contract.rs`; bộ test đó chạy trên
+SQLite luôn và trên Postgres khi có `MOCKHUB_TEST_POSTGRES_URL`. Dữ liệu SQLite cũ không tự chuyển.
 Không đụng web/dns/mail/sms vì chúng chỉ biết `dyn Storage`. Nếu phải sửa ngoài `mockhub-storage`, interface đang rò rỉ chi tiết backend — sửa interface.
 
 ## 8. Cạm bẫy đã gặp trong repo này

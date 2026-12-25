@@ -127,8 +127,8 @@ Mục tiêu: app của bạn gọi `http://localhost:8082/...` và nhận respon
 - ✅ CI (`.github/workflows/ci.yml`: build, `cargo test`, `clippy -D warnings`, `fmt --check`, `npm run css:check`, build Docker).
 - ✅ Test tích hợp: chạy binary `mockhub` thật trên cổng trống, đi qua SMTP, DNS, HTTP mock, SMS và REST
   (`apps/mockhub-server/tests/whole_server.rs`).
-- ⬜ Postgres backend tuỳ chọn (`postgres://`), SQLite vẫn mặc định: xem "Chuyển sang Postgres" trong
-  [how-to](docs/how-to-implement.md). Câu hỏi mở 6.
+- ✅ Postgres backend tuỳ chọn (`postgres://`), SQLite vẫn mặc định. Bộ test chung `mockhub-storage/src/contract.rs`
+  chạy trên cả hai (Postgres khi có `MOCKHUB_TEST_POSTGRES_URL`, CI có service Postgres). Câu hỏi mở 6.
 - ✅ Quan sát: `MOCKHUB_LOG_FORMAT=json` cho log một dòng JSON mỗi sự kiện; `/health` ở cổng API và SMS. Metrics: chưa (tuỳ chọn).
 - ✅ Xác thực UI/API nếu hub chạy ngoài máy dev (admin token; chưa có TLS).
 - ✅ Dọn nợ kỹ thuật (bên dưới).
@@ -152,5 +152,5 @@ Mục tiêu: app của bạn gọi `http://localhost:8082/...` và nhận respon
 4. **HTTP mock**: cổng riêng `:8082`. Không proxy/record-replay. Khớp body: chứa, bằng, JSON path và một phần object
    JSON; regex chỉ cho đường dẫn.
 5. **`mockhub-api`**: giữ, là REST admin của mọi service (DNS, mail, HTTP mock, SMS) và DoH.
-6. **Postgres**: làm thành backend tuỳ chọn cho hub dùng chung nhiều instance hay cần DB có sẵn; SQLite vẫn mặc định
+6. **Postgres**: có, là backend tuỳ chọn cho hub dùng chung nhiều instance hay cần DB có sẵn; SQLite vẫn mặc định
    cho máy dev và một instance.

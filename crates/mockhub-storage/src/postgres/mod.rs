@@ -1,0 +1,707 @@
+//! Backend Postgres, qua sqlx. Cho hub dùng chung (nhiều instance một DB, hoặc DB có sẵn); SQLite vẫn
+//! là mặc định. Cùng hành vi với `sqlite` (bộ test chung ở `crate::contract`), migration nhúng sẵn.
+use std::time::Duration;
+
+use async_trait::async_trait;
+use mockhub_core::domain::{
+    dns::{
+        DEFAULT_TTL, DnsFault, DnsQuery, DnsRecord, FaultAction, NewDnsFault, NewDnsQuery,
+        NewDnsRecord,
+    },
+    http::{NewRecordedRequest, NewStub, RecordedRequest, Stub},
+    mail::{Mail, MailboxEntry, NewMail},
+    sms::{NewSms, Sms},
+};
+use sqlx::{
+    Row,
+    postgres::{PgConnectOptions, PgPool, PgPoolOptions, PgRow},
+};
+
+use crate::{
+    error::{Result, StorageError},
+    repo::{
+        DnsFaultRepo, DnsQueryRepo, DnsRecordRepo, HttpStubRepo, MailRepo, MailboxRepo, SmsRepo,
+    },
+};
+
+pub struct PostgresStorage {
+    pool: PgPool,
+}
+
+impl PostgresStorage {
+    /// `url`: `postgres://user:pass@host:5432/db` (hoặc `postgresql://`). DB phải có sẵn; migration
+    /// chạy luôn (bảng `_sqlx_migrations`). Nhiều instance dùng chung một DB được: migration có khoá.
+    pub async fn connect(url: &str) -> Result<Self> {
+        let opts: PgConnectOptions = url.parse().map_err(StorageError::backend)?;
+        Self::connect_with(opts).await
+    }
+
+    pub async fn connect_with(opts: PgConnectOptions) -> Result<Self> {
+        let pool = PgPoolOptions::new()
+            .max_connections(10)
+            .acquire_timeout(Duration::from_secs(10))
+            .connect_with(opts)
+            .await
+            .map_err(StorageError::backend)?;
+        sqlx::migrate!("migrations/postgres")
+            .run(&pool)
+            .await
+            .map_err(StorageError::backend)?;
+        Ok(Self { pool })
+    }
+}
+
+fn int(r: &PgRow, column: &str) -> i64 {
+    r.get::<i64, _>(column)
+}
+
+fn to_u32(v: i64) -> u32 {
+    u32::try_from(v.max(0)).unwrap_or(u32::MAX)
+}
+
+fn dns_from_row(r: &PgRow) -> DnsRecord {
+    DnsRecord {
+        id: r.get("id"),
+        name: r.get("name"),
+        kind: r.get("kind"),
+        value: r.get("value"),
+        ttl: to_u32(int(r, "ttl")),
+    }
+}
+
+fn fault_from_row(r: &PgRow) -> Result<DnsFault> {
+    let action: String = r.get("action");
+    Ok(DnsFault {
+        id: r.get("id"),
+        name: r.get("name"),
+        kind: r.get("kind"),
+        action: FaultAction::parse(&action).ok_or_else(|| {
+            StorageError::backend(std::io::Error::other(format!(
+                "unknown fault action {action:?}"
+            )))
+        })?,
+        delay_ms: int(r, "delay_ms").max(0) as u64,
+        rate: int(r, "rate").clamp(1, 100) as u8,
+    })
+}
+
+#[async_trait]
+impl DnsRecordRepo for PostgresStorage {
+    async fn list_dns_records(&self) -> Result<Vec<DnsRecord>> {
+        let rows = sqlx::query("SELECT id, name, kind, value, ttl FROM dns_records ORDER BY id")
+            .fetch_all(&self.pool)
+            .await
+            .map_err(StorageError::backend)?;
+        Ok(rows.iter().map(dns_from_row).collect())
+    }
+
+    async fn create_dns_record(&self, new: NewDnsRecord) -> Result<DnsRecord> {
+        let row = sqlx::query(
+            "INSERT INTO dns_records (name, kind, value, ttl) VALUES ($1, $2, $3, $4) \
+             RETURNING id, name, kind, value, ttl",
+        )
+        .bind(&new.name)
+        .bind(&new.kind)
+        .bind(&new.value)
+        .bind(i64::from(new.ttl.unwrap_or(DEFAULT_TTL)))
+        .fetch_one(&self.pool)
+        .await
+        .map_err(StorageError::backend)?;
+        Ok(dns_from_row(&row))
+    }
+
+    async fn delete_dns_record(&self, id: i64) -> Result<bool> {
+        let done = sqlx::query("DELETE FROM dns_records WHERE id = $1")
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .map_err(StorageError::backend)?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    async fn delete_dns_records_named(&self, name: &str, kind: Option<&str>) -> Result<u64> {
+        let done = sqlx::query(
+            "DELETE FROM dns_records WHERE name = $1 AND ($2::text IS NULL OR kind = $2)",
+        )
+        .bind(name)
+        .bind(kind)
+        .execute(&self.pool)
+        .await
+        .map_err(StorageError::backend)?;
+        Ok(done.rows_affected())
+    }
+
+    async fn clear_dns_records(&self) -> Result<()> {
+        sqlx::query("DELETE FROM dns_records")
+            .execute(&self.pool)
+            .await
+            .map_err(StorageError::backend)?;
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl DnsFaultRepo for PostgresStorage {
+    async fn list_dns_faults(&self) -> Result<Vec<DnsFault>> {
+        let rows = sqlx::query(
+            "SELECT id, name, kind, action, delay_ms, rate FROM dns_faults ORDER BY id",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(StorageError::backend)?;
+        rows.iter().map(fault_from_row).collect()
+    }
+
+    async fn create_dns_fault(&self, new: NewDnsFault) -> Result<DnsFault> {
+        let row = sqlx::query(
+            "INSERT INTO dns_faults (name, kind, action, delay_ms, rate) \
+             VALUES ($1, $2, $3, $4, $5) RETURNING id, name, kind, action, delay_ms, rate",
+        )
+        .bind(&new.name)
+        .bind(&new.kind)
+        .bind(new.action.as_str())
+        .bind(i64::try_from(new.delay_ms).unwrap_or(i64::MAX))
+        .bind(i64::from(new.rate))
+        .fetch_one(&self.pool)
+        .await
+        .map_err(StorageError::backend)?;
+        fault_from_row(&row)
+    }
+
+    async fn delete_dns_fault(&self, id: i64) -> Result<bool> {
+        let done = sqlx::query("DELETE FROM dns_faults WHERE id = $1")
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .map_err(StorageError::backend)?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    async fn clear_dns_faults(&self) -> Result<()> {
+        sqlx::query("DELETE FROM dns_faults")
+            .execute(&self.pool)
+            .await
+            .map_err(StorageError::backend)?;
+        Ok(())
+    }
+}
+
+const MAIL_COLUMNS: &str = "id, envelope_from, subject, text_body, html_body, raw, received_at";
+
+impl PostgresStorage {
+    async fn mail_from_row(&self, r: &PgRow) -> Result<Mail> {
+        let id: i64 = r.get("id");
+        let recipients =
+            sqlx::query("SELECT kind, address FROM mail_recipients WHERE mail_id = $1 ORDER BY id")
+                .bind(id)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(StorageError::backend)?;
+        let of = |kind: &str| -> Vec<String> {
+            recipients
+                .iter()
+                .filter(|x| x.get::<String, _>("kind") == kind)
+                .map(|x| x.get("address"))
+                .collect()
+        };
+        Ok(Mail {
+            id,
+            received_at: r.get("received_at"),
+            from: r.get("envelope_from"),
+            to: of("to"),
+            cc: of("cc"),
+            bcc: of("bcc"),
+            subject: r.get("subject"),
+            text: r.get("text_body"),
+            html: r.get("html_body"),
+            raw: String::from_utf8_lossy(&r.get::<Vec<u8>, _>("raw")).into_owned(),
+        })
+    }
+}
+
+#[async_trait]
+impl MailRepo for PostgresStorage {
+    async fn save_mail(&self, new: NewMail, keep: u32) -> Result<Mail> {
+        let mut tx = self.pool.begin().await.map_err(StorageError::backend)?;
+        let id: i64 = sqlx::query(
+            "INSERT INTO mails (envelope_from, subject, text_body, html_body, raw) \
+             VALUES ($1, $2, $3, $4, $5) RETURNING id",
+        )
+        .bind(&new.from)
+        .bind(&new.subject)
+        .bind(&new.text)
+        .bind(&new.html)
+        .bind(&new.raw)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(StorageError::backend)?
+        .get("id");
+        for (kind, addresses) in [("to", &new.to), ("cc", &new.cc), ("bcc", &new.bcc)] {
+            for address in addresses {
+                sqlx::query(
+                    "INSERT INTO mail_recipients (mail_id, kind, address) VALUES ($1, $2, $3)",
+                )
+                .bind(id)
+                .bind(kind)
+                .bind(address)
+                .execute(&mut *tx)
+                .await
+                .map_err(StorageError::backend)?;
+            }
+        }
+        sqlx::query(
+            "DELETE FROM mails WHERE id NOT IN (SELECT id FROM mails ORDER BY id DESC LIMIT $1)",
+        )
+        .bind(i64::from(keep.max(1)))
+        .execute(&mut *tx)
+        .await
+        .map_err(StorageError::backend)?;
+        tx.commit().await.map_err(StorageError::backend)?;
+        self.get_mail(id)
+            .await?
+            .ok_or_else(|| StorageError::backend(std::io::Error::other("saved mail is gone")))
+    }
+
+    async fn list_mails(&self, recipient: Option<&str>, limit: u32) -> Result<Vec<Mail>> {
+        let sql = format!(
+            "SELECT {MAIL_COLUMNS} FROM mails m WHERE $1::text IS NULL OR EXISTS \
+             (SELECT 1 FROM mail_recipients r WHERE r.mail_id = m.id AND lower(r.address) = lower($1)) \
+             ORDER BY id DESC LIMIT $2"
+        );
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(recipient)
+            .bind(i64::from(limit))
+            .fetch_all(&self.pool)
+            .await
+            .map_err(StorageError::backend)?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in &rows {
+            out.push(self.mail_from_row(row).await?);
+        }
+        Ok(out)
+    }
+
+    async fn get_mail(&self, id: i64) -> Result<Option<Mail>> {
+        let sql = format!("SELECT {MAIL_COLUMNS} FROM mails WHERE id = $1");
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(StorageError::backend)?;
+        match row {
+            Some(row) => Ok(Some(self.mail_from_row(&row).await?)),
+            None => Ok(None),
+        }
+    }
+
+    async fn clear_mails(&self) -> Result<()> {
+        sqlx::query("DELETE FROM mails")
+            .execute(&self.pool)
+            .await
+            .map_err(StorageError::backend)?;
+        Ok(())
+    }
+
+    async fn delete_mail(&self, id: i64) -> Result<bool> {
+        let done = sqlx::query("DELETE FROM mails WHERE id = $1")
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .map_err(StorageError::backend)?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    async fn get_mail_raw(&self, id: i64) -> Result<Option<Vec<u8>>> {
+        let row = sqlx::query("SELECT raw FROM mails WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(StorageError::backend)?;
+        Ok(row.map(|r| r.get("raw")))
+    }
+
+    async fn next_mail_id(&self) -> Result<i64> {
+        // Sequence giữ id lớn nhất từng cấp, kể cả khi thư đó đã xoá; `is_called` sai khi chưa cấp lần nào.
+        let row = sqlx::query(
+            "SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END AS next \
+             FROM mails_id_seq",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(StorageError::backend)?;
+        Ok(row.get("next"))
+    }
+}
+
+fn mailbox_key(mailbox: &str) -> String {
+    mailbox.trim().to_lowercase()
+}
+
+#[async_trait]
+impl MailboxRepo for PostgresStorage {
+    async fn list_mailbox(&self, mailbox: &str) -> Result<Vec<MailboxEntry>> {
+        let key = mailbox_key(mailbox);
+        let rows = sqlx::query(
+            "SELECT m.id, octet_length(m.raw)::bigint AS size FROM mails m \
+             WHERE ($1 = '*' OR EXISTS (SELECT 1 FROM mail_recipients r \
+                    WHERE r.mail_id = m.id AND lower(r.address) = $1)) \
+             AND NOT EXISTS (SELECT 1 FROM mailbox_hidden h WHERE h.mailbox = $1 AND h.mail_id = m.id) \
+             ORDER BY m.id",
+        )
+        .bind(&key)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(StorageError::backend)?;
+        let flags =
+            sqlx::query("SELECT mail_id, flag FROM mailbox_flags WHERE mailbox = $1 ORDER BY flag")
+                .bind(&key)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(StorageError::backend)?;
+        let mut by_mail: std::collections::HashMap<i64, Vec<String>> = Default::default();
+        for row in &flags {
+            by_mail
+                .entry(row.get("mail_id"))
+                .or_default()
+                .push(row.get("flag"));
+        }
+        Ok(rows
+            .iter()
+            .map(|r| {
+                let id: i64 = r.get("id");
+                MailboxEntry {
+                    id,
+                    size: int(r, "size").max(0) as u64,
+                    flags: by_mail.remove(&id).unwrap_or_default(),
+                }
+            })
+            .collect())
+    }
+
+    async fn mailbox_flags(&self, mailbox: &str, id: i64) -> Result<Vec<String>> {
+        let rows = sqlx::query(
+            "SELECT flag FROM mailbox_flags WHERE mailbox = $1 AND mail_id = $2 ORDER BY flag",
+        )
+        .bind(mailbox_key(mailbox))
+        .bind(id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(StorageError::backend)?;
+        Ok(rows.iter().map(|r| r.get("flag")).collect())
+    }
+
+    async fn mails_flagged(&self, mailbox: &str, flag: &str) -> Result<Vec<i64>> {
+        let rows = sqlx::query(
+            "SELECT mail_id FROM mailbox_flags WHERE mailbox = $1 AND lower(flag) = lower($2)",
+        )
+        .bind(mailbox_key(mailbox))
+        .bind(flag)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(StorageError::backend)?;
+        Ok(rows.iter().map(|r| r.get("mail_id")).collect())
+    }
+
+    async fn set_mailbox_flag(&self, mailbox: &str, id: i64, flag: &str, on: bool) -> Result<()> {
+        let sql = if on {
+            "INSERT INTO mailbox_flags (mailbox, mail_id, flag) \
+             SELECT $1, id, $3 FROM mails WHERE id = $2 ON CONFLICT DO NOTHING"
+        } else {
+            "DELETE FROM mailbox_flags WHERE mailbox = $1 AND mail_id = $2 AND lower(flag) = lower($3)"
+        };
+        sqlx::query(sql)
+            .bind(mailbox_key(mailbox))
+            .bind(id)
+            .bind(flag)
+            .execute(&self.pool)
+            .await
+            .map_err(StorageError::backend)?;
+        Ok(())
+    }
+
+    async fn hide_from_mailbox(&self, mailbox: &str, ids: &[i64]) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO mailbox_hidden (mailbox, mail_id) \
+             SELECT $1, id FROM mails WHERE id = ANY($2) ON CONFLICT DO NOTHING",
+        )
+        .bind(mailbox_key(mailbox))
+        .bind(ids)
+        .execute(&self.pool)
+        .await
+        .map_err(StorageError::backend)?;
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl DnsQueryRepo for PostgresStorage {
+    async fn log_dns_query(&self, new: NewDnsQuery, keep: u32) -> Result<()> {
+        let id: i64 = sqlx::query(
+            "INSERT INTO dns_queries (proto, name, kind, rcode, answers, source) \
+             VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
+        )
+        .bind(&new.proto)
+        .bind(&new.name)
+        .bind(&new.kind)
+        .bind(&new.rcode)
+        .bind(i64::from(new.answers))
+        .bind(&new.source)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(StorageError::backend)?
+        .get("id");
+        sqlx::query("DELETE FROM dns_queries WHERE id <= $1")
+            .bind(id - i64::from(keep))
+            .execute(&self.pool)
+            .await
+            .map_err(StorageError::backend)?;
+        Ok(())
+    }
+
+    async fn list_dns_queries(&self, limit: u32) -> Result<Vec<DnsQuery>> {
+        let rows = sqlx::query(
+            "SELECT id, time, proto, name, kind, rcode, answers, source FROM dns_queries \
+             ORDER BY id DESC LIMIT $1",
+        )
+        .bind(i64::from(limit))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(StorageError::backend)?;
+        Ok(rows
+            .iter()
+            .map(|r| DnsQuery {
+                id: r.get("id"),
+                time: r.get("time"),
+                entry: NewDnsQuery {
+                    proto: r.get("proto"),
+                    name: r.get("name"),
+                    kind: r.get("kind"),
+                    rcode: r.get("rcode"),
+                    answers: to_u32(int(r, "answers")),
+                    source: r.get("source"),
+                },
+            })
+            .collect())
+    }
+
+    async fn clear_dns_queries(&self) -> Result<()> {
+        sqlx::query("DELETE FROM dns_queries")
+            .execute(&self.pool)
+            .await
+            .map_err(StorageError::backend)?;
+        Ok(())
+    }
+}
+
+fn corrupt(what: &str, e: impl std::fmt::Display) -> StorageError {
+    StorageError::backend(std::io::Error::other(format!("{what}: {e}")))
+}
+
+fn stub_from_row(r: &PgRow) -> Result<Stub> {
+    let spec: String = r.get("spec");
+    Ok(Stub {
+        id: r.get("id"),
+        hits: int(r, "hits").max(0) as u64,
+        spec: serde_json::from_str::<NewStub>(&spec).map_err(|e| corrupt("stub spec", e))?,
+    })
+}
+
+fn request_from_row(r: &PgRow) -> Result<RecordedRequest> {
+    let headers: String = r.get("headers");
+    Ok(RecordedRequest {
+        id: r.get("id"),
+        time: r.get("time"),
+        method: r.get("method"),
+        url: r.get("url"),
+        headers: serde_json::from_str(&headers).map_err(|e| corrupt("request headers", e))?,
+        body: r.get("body"),
+        stub_id: r.get("stub_id"),
+        status: int(r, "status").clamp(0, 999) as u16,
+    })
+}
+
+#[async_trait]
+impl HttpStubRepo for PostgresStorage {
+    async fn list_stubs(&self) -> Result<Vec<Stub>> {
+        let rows =
+            sqlx::query("SELECT id, spec, hits FROM http_stubs ORDER BY priority DESC, id DESC")
+                .fetch_all(&self.pool)
+                .await
+                .map_err(StorageError::backend)?;
+        rows.iter().map(stub_from_row).collect()
+    }
+
+    async fn create_stub(&self, new: NewStub) -> Result<Stub> {
+        let spec = serde_json::to_string(&new).map_err(|e| corrupt("stub spec", e))?;
+        let row = sqlx::query(
+            "INSERT INTO http_stubs (priority, spec) VALUES ($1, $2) RETURNING id, spec, hits",
+        )
+        .bind(i64::from(new.priority))
+        .bind(spec)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(StorageError::backend)?;
+        stub_from_row(&row)
+    }
+
+    async fn update_stub(&self, id: i64, new: NewStub) -> Result<Option<Stub>> {
+        let spec = serde_json::to_string(&new).map_err(|e| corrupt("stub spec", e))?;
+        let row = sqlx::query(
+            "UPDATE http_stubs SET priority = $1, spec = $2, hits = 0 WHERE id = $3 \
+             RETURNING id, spec, hits",
+        )
+        .bind(i64::from(new.priority))
+        .bind(spec)
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(StorageError::backend)?;
+        row.as_ref().map(stub_from_row).transpose()
+    }
+
+    async fn delete_stub(&self, id: i64) -> Result<bool> {
+        let done = sqlx::query("DELETE FROM http_stubs WHERE id = $1")
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .map_err(StorageError::backend)?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    async fn clear_stubs(&self) -> Result<()> {
+        sqlx::query("DELETE FROM http_stubs")
+            .execute(&self.pool)
+            .await
+            .map_err(StorageError::backend)?;
+        Ok(())
+    }
+
+    async fn hit_stub(&self, id: i64) -> Result<Option<u64>> {
+        // Một câu UPDATE: hai instance gọi cùng lúc vẫn mỗi bên nhận một số khác nhau.
+        let row = sqlx::query("UPDATE http_stubs SET hits = hits + 1 WHERE id = $1 RETURNING hits")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(StorageError::backend)?;
+        Ok(row.map(|r| (int(&r, "hits") - 1).max(0) as u64))
+    }
+
+    async fn reset_stub_hits(&self) -> Result<()> {
+        sqlx::query("UPDATE http_stubs SET hits = 0")
+            .execute(&self.pool)
+            .await
+            .map_err(StorageError::backend)?;
+        Ok(())
+    }
+
+    async fn record_request(&self, new: NewRecordedRequest, keep: u32) -> Result<RecordedRequest> {
+        let headers = serde_json::to_string(&new.headers).map_err(|e| corrupt("headers", e))?;
+        let row = sqlx::query(
+            "INSERT INTO http_requests (method, url, headers, body, stub_id, status) \
+             VALUES ($1, $2, $3, $4, $5, $6) \
+             RETURNING id, time, method, url, headers, body, stub_id, status",
+        )
+        .bind(&new.method)
+        .bind(&new.url)
+        .bind(headers)
+        .bind(&new.body)
+        .bind(new.stub_id)
+        .bind(i64::from(new.status))
+        .fetch_one(&self.pool)
+        .await
+        .map_err(StorageError::backend)?;
+        sqlx::query(
+            "DELETE FROM http_requests WHERE id NOT IN \
+             (SELECT id FROM http_requests ORDER BY id DESC LIMIT $1)",
+        )
+        .bind(i64::from(keep))
+        .execute(&self.pool)
+        .await
+        .map_err(StorageError::backend)?;
+        request_from_row(&row)
+    }
+
+    async fn list_requests(&self, limit: u32) -> Result<Vec<RecordedRequest>> {
+        let rows = sqlx::query(
+            "SELECT id, time, method, url, headers, body, stub_id, status \
+             FROM http_requests ORDER BY id DESC LIMIT $1",
+        )
+        .bind(i64::from(limit))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(StorageError::backend)?;
+        rows.iter().map(request_from_row).collect()
+    }
+
+    async fn clear_requests(&self) -> Result<()> {
+        sqlx::query("DELETE FROM http_requests")
+            .execute(&self.pool)
+            .await
+            .map_err(StorageError::backend)?;
+        Ok(())
+    }
+}
+
+fn sms_from_row(r: &PgRow) -> Sms {
+    Sms {
+        id: r.get("id"),
+        received_at: r.get("received_at"),
+        to: r.get("to_number"),
+        from: r.get("from_number"),
+        body: r.get("body"),
+    }
+}
+
+#[async_trait]
+impl SmsRepo for PostgresStorage {
+    async fn save_sms(&self, new: NewSms, keep: u32) -> Result<Sms> {
+        let row = sqlx::query(
+            "INSERT INTO sms_messages (to_number, from_number, body) VALUES ($1, $2, $3) \
+             RETURNING id, received_at, to_number, from_number, body",
+        )
+        .bind(&new.to)
+        .bind(&new.from)
+        .bind(&new.body)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(StorageError::backend)?;
+        sqlx::query(
+            "DELETE FROM sms_messages WHERE id NOT IN \
+             (SELECT id FROM sms_messages ORDER BY id DESC LIMIT $1)",
+        )
+        .bind(i64::from(keep))
+        .execute(&self.pool)
+        .await
+        .map_err(StorageError::backend)?;
+        Ok(sms_from_row(&row))
+    }
+
+    async fn list_sms(&self, limit: u32) -> Result<Vec<Sms>> {
+        let rows = sqlx::query(
+            "SELECT id, received_at, to_number, from_number, body FROM sms_messages \
+             ORDER BY id DESC LIMIT $1",
+        )
+        .bind(i64::from(limit))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(StorageError::backend)?;
+        Ok(rows.iter().map(sms_from_row).collect())
+    }
+
+    async fn delete_sms(&self, id: i64) -> Result<bool> {
+        let done = sqlx::query("DELETE FROM sms_messages WHERE id = $1")
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .map_err(StorageError::backend)?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    async fn clear_sms(&self) -> Result<()> {
+        sqlx::query("DELETE FROM sms_messages")
+            .execute(&self.pool)
+            .await
+            .map_err(StorageError::backend)?;
+        Ok(())
+    }
+}

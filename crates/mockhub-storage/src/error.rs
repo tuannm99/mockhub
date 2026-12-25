@@ -1,7 +1,7 @@
 /// Lỗi storage, **không lộ kiểu của backend** (sqlx...) để đổi backend không đụng caller.
 #[derive(Debug, thiserror::Error)]
 pub enum StorageError {
-    #[error("database url không được hỗ trợ: {0} (hiện chỉ có `sqlite:`)")]
+    #[error("database url không được hỗ trợ: {0} (dùng `sqlite:` hoặc `postgres://`)")]
     UnsupportedUrl(String),
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
