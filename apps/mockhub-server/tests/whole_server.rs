@@ -68,6 +68,13 @@ fn start() -> (Hub, Ports) {
         .env("MOCKHUB__DNS__PORT", ports.dns.to_string())
         .env("MOCKHUB__SMS__PORT", ports.sms.to_string())
         .env("MOCKHUB__HTTP_MOCK__PORT", ports.http.to_string())
+        .env(
+            "MOCKHUB__HTTP_MOCK__STUBS_FILE",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../config/stubs.example.json"
+            ),
+        )
         .env("MOCKHUB__API__PORT", ports.api.to_string())
         .env_remove("MOCKHUB__AUTH__ADMIN_TOKEN")
         // Không có client web đã build: `all` bỏ qua web và chạy phần còn lại.
@@ -177,13 +184,19 @@ async fn every_service_answers_through_the_real_binary() {
         .unwrap();
     assert_eq!(answer.answers[0].data.to_string(), "127.0.0.42");
 
-    // HTTP mock: stub qua REST, gọi cổng mock.
+    // HTTP mock: stub nạp từ file lúc khởi động, rồi một stub viết tắt qua REST.
+    let user: Value = client
+        .get(format!("http://127.0.0.1:{}/users/42", ports.http))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(user["id"], "42", "from config/stubs.example.json");
     let created = client
         .post(api("/v1/stubs"))
-        .json(&json!({
-            "request": {"method": "GET", "path": {"type": "exact", "value": "/hello"}},
-            "responses": [{"status": 202, "body": "hi"}]
-        }))
+        .json(&json!({"request": "GET /hello", "response": {"status": 202, "body": "hi"}}))
         .send()
         .await
         .unwrap();

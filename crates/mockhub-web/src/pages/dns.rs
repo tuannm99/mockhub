@@ -2,7 +2,7 @@ use dioxus::prelude::*;
 
 use super::port;
 use crate::api;
-use crate::components::{Badge, Button, Card, Loading, PageHeader, Table, TextInput, Tone};
+use crate::components::{Badge, Button, Card, Loading, PageHeader, Select, Table, TextInput, Tone};
 use crate::live::use_live;
 
 const KINDS: [&str; 10] = [
@@ -25,25 +25,6 @@ fn rcode_tone(rcode: &str) -> Tone {
         "NOERROR" => Tone::Success,
         "NXDOMAIN" => Tone::Warning,
         _ => Tone::Error,
-    }
-}
-
-#[component]
-fn Select(
-    label: &'static str,
-    value: String,
-    options: Vec<&'static str>,
-    onchange: EventHandler<String>,
-) -> Element {
-    rsx! {
-        select {
-            class: "select select-bordered w-auto",
-            aria_label: label,
-            onchange: move |e| onchange.call(e.value()),
-            for option in options {
-                option { value: option, selected: value == option, "{option}" }
-            }
-        }
     }
 }
 

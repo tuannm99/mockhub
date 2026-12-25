@@ -63,6 +63,22 @@ pub fn render(template: &str, req: &Req, captures: &Captures) -> String {
     out
 }
 
+/// Thay mẫu trong mọi chuỗi bên trong `value` (khoá giữ nguyên). Giá trị chèn vào nằm trong chuỗi JSON
+/// nên dấu `"` hay xuống dòng từ request không làm hỏng JSON.
+pub fn render_json(value: &serde_json::Value, req: &Req, captures: &Captures) -> serde_json::Value {
+    use serde_json::Value;
+    match value {
+        Value::String(s) => Value::String(render(s, req, captures)),
+        Value::Array(a) => Value::Array(a.iter().map(|v| render_json(v, req, captures)).collect()),
+        Value::Object(o) => Value::Object(
+            o.iter()
+                .map(|(k, v)| (k.clone(), render_json(v, req, captures)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

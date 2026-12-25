@@ -29,6 +29,7 @@ enabled = true
 port = 8082          # app gọi vào đây và nhận response của stub
 log_capacity = 500   # số request giữ trong nhật ký
 # files_dir = "config/http-files"   # thư mục file cho bodyFile của stub (trống = tắt)
+# stubs_file = "config/stubs.example.json"   # mảng stub nạp lúc khởi động khi chưa có stub nào
 
 [api]
 enabled = true

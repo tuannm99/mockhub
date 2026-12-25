@@ -119,6 +119,9 @@ pub struct HttpMockConfig {
     /// Thư mục chứa file mà stub trả bằng `bodyFile`. Trống = tắt `bodyFile`.
     #[serde(default)]
     pub files_dir: Option<String>,
+    /// File JSON (mảng stub, cùng dạng `POST /v1/stubs`) nạp lúc khởi động khi chưa có stub nào.
+    #[serde(default)]
+    pub stubs_file: Option<String>,
 }
 
 impl Default for HttpMockConfig {
@@ -128,6 +131,7 @@ impl Default for HttpMockConfig {
             port: default_http_mock_port(),
             log_capacity: default_http_log_capacity(),
             files_dir: None,
+            stubs_file: None,
         }
     }
 }

@@ -392,3 +392,54 @@ async fn a_dripped_body_arrives_whole_but_slowly() {
         started.elapsed()
     );
 }
+
+#[tokio::test]
+async fn a_short_stub_answers_with_json_built_from_the_request() {
+    let (app, storage) = setup().await;
+    add(
+        &storage,
+        serde_json::json!({
+            "request": "POST /users/{id}",
+            "response": {"status": 201, "json": {"id": "{{request.path.id}}", "said": "{{request.json.note}}", "n": 1}}
+        }),
+    )
+    .await;
+    let (status, body, headers) =
+        call(&app, "POST", "/users/7", r#"{"note":"a \"quoted\"\nline"}"#).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(headers["content-type"], "application/json");
+    let got: serde_json::Value = serde_json::from_str(&body).expect("still JSON");
+    assert_eq!(
+        got,
+        serde_json::json!({"id": "7", "said": "a \"quoted\"\nline", "n": 1})
+    );
+    let (status, ..) = call(&app, "GET", "/users/7", "").await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "the method is part of the line"
+    );
+}
+
+#[tokio::test]
+async fn a_body_pattern_matches_a_part_of_the_json() {
+    let (app, storage) = setup().await;
+    add(
+        &storage,
+        serde_json::json!({
+            "request": {"method": "POST", "path": "/pay", "body": {"json": {"card": {"brand": "visa"}}}},
+            "response": {"status": 402}
+        }),
+    )
+    .await;
+    let (status, ..) = call(
+        &app,
+        "POST",
+        "/pay",
+        r#"{"card":{"brand":"visa","last4":"4242"},"amount":5}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::PAYMENT_REQUIRED);
+    let (status, ..) = call(&app, "POST", "/pay", r#"{"card":{"brand":"amex"}}"#).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

@@ -1,6 +1,10 @@
 //! HTTP mock kiểu WireMock: một **stub** gồm điều kiện khớp request và response (hoặc chuỗi
 //! response) trả về. Kiểu thuần: kiểm tra hợp lệ ở `mockhub-http`.
+//!
+//! Đọc vào nhận cả dạng viết tắt (xem `input`), lưu và trả ra luôn ở dạng đầy đủ.
 use std::collections::BTreeMap;
+
+mod input;
 
 use serde::{Deserialize, Serialize};
 
@@ -18,25 +22,33 @@ fn ok_status() -> u16 {
 
 /// Stub chưa lưu.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase", try_from = "input::StubInput")]
 pub struct NewStub {
     /// Để nhận ra trong danh sách và nhật ký.
-    #[serde(default)]
     pub name: String,
     /// Tắt thì stub không được thử khi khớp nhưng vẫn giữ để bật lại.
-    #[serde(default = "yes")]
     pub enabled: bool,
     /// Số lớn hơn được thử trước; bằng nhau thì stub tạo sau thắng.
-    #[serde(default)]
     pub priority: i32,
-    #[serde(default)]
     pub request: RequestMatch,
     /// Response thứ `n` cho lần gọi thứ `n`; hết danh sách thì lặp lại cái cuối (để test retry).
-    #[serde(default = "one")]
+    /// Đọc vào nhận `"response": {...}` thay cho danh sách một phần tử.
     pub responses: Vec<StubResponse>,
     /// Gọi ngược một URL sau khi đã trả response (mô phỏng scanner/payment báo kết quả).
-    #[serde(default)]
     pub callback: Option<Callback>,
+}
+
+impl Default for NewStub {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            enabled: yes(),
+            priority: 0,
+            request: RequestMatch::default(),
+            responses: one(),
+            callback: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -49,14 +61,15 @@ pub struct Stub {
     pub spec: NewStub,
 }
 
+/// Đọc vào nhận cả chuỗi `"POST /zones/{id}"` (method, đường dẫn hoặc cả hai).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RequestMatch {
     /// Trống = mọi method.
     #[serde(default)]
     pub method: Option<String>,
-    /// Trống = mọi đường dẫn.
-    #[serde(default)]
+    /// Trống = mọi đường dẫn. Đọc vào nhận chuỗi (xem `PathMatch::shorthand`).
+    #[serde(default, deserialize_with = "input::opt_path")]
     pub path: Option<PathMatch>,
     /// Mọi cặp này phải có trong query string (so sánh giá trị đúng từng ký tự).
     #[serde(default)]
@@ -64,7 +77,8 @@ pub struct RequestMatch {
     /// Mọi header này phải có (tên không phân biệt hoa thường; giá trị đúng từng ký tự).
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
-    #[serde(default)]
+    /// Đọc vào nhận chuỗi: body chứa chuỗi đó.
+    #[serde(default, deserialize_with = "input::opt_body")]
     pub body: Option<BodyMatch>,
 }
 
@@ -95,8 +109,9 @@ pub struct BodyMatch {
     /// Body bằng đúng chuỗi này.
     #[serde(default)]
     pub equals: Option<String>,
-    /// Body là JSON và mọi điều kiện đều đúng.
-    #[serde(default)]
+    /// Body là JSON và mọi điều kiện đều đúng. Đọc vào nhận cả một object: body phải có mọi giá trị
+    /// lá của nó ở cùng chỗ (`{"user": {"id": 7}}` = điều kiện `user.id` bằng 7; mảng so theo chỉ số).
+    #[serde(default, deserialize_with = "input::json_checks")]
     pub json: Vec<JsonCheck>,
 }
 
@@ -123,6 +138,10 @@ pub struct StubResponse {
     /// Body nhị phân (base64 chuẩn); dùng thay `body`, không dùng cả hai.
     #[serde(default)]
     pub body_base64: Option<String>,
+    /// Body là giá trị JSON này (`Content-Type: application/json` nếu stub không đặt); mẫu `{{...}}`
+    /// trong các chuỗi bên trong được thay mà JSON vẫn đúng. Dùng thay `body`/`bodyBase64`/`bodyFile`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub json: Option<serde_json::Value>,
     /// Body đọc từ file, đường dẫn tương đối trong `http_mock.files_dir`; dùng thay `body`/`bodyBase64`.
     /// Đọc lúc trả, nên sửa file là đổi response mà không sửa stub.
     #[serde(default)]
@@ -145,6 +164,7 @@ impl Default for StubResponse {
             headers: BTreeMap::new(),
             body: String::new(),
             body_base64: None,
+            json: None,
             body_file: None,
             drip: None,
             delay_ms: 0,

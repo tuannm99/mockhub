@@ -6,10 +6,18 @@ WORKDIR /app
 FROM chef AS planner
 COPY . .
 RUN cargo chef prepare --recipe-path recipe.json
+# Phiên bản công cụ web theo Cargo.lock: file chỉ đổi khi phiên bản đổi, nên layer cài công cụ ở builder
+# vẫn được cache khi sửa code.
+RUN scripts/web-tools.sh versions > web-tools.env
 
 FROM chef AS builder
-# Toolchain build client wasm (hydrate): target wasm32 + dx (phiên bản khớp dioxus trong Cargo.toml)
-RUN rustup target add wasm32-unknown-unknown && cargo install dioxus-cli --version '^0.7' --locked
+# Toolchain build client wasm: target wasm32, dx và wasm-bindgen đúng phiên bản trong Cargo.lock (cài từ
+# crates.io), wasm-opt từ apt. NO_DOWNLOADS: dx dùng công cụ trong PATH, không tải gì từ GitHub.
+RUN apt-get update && apt-get install -y --no-install-recommends binaryen && rm -rf /var/lib/apt/lists/*
+COPY scripts/web-tools.sh scripts/web-tools.sh
+COPY --from=planner /app/web-tools.env web-tools.env
+RUN scripts/web-tools.sh install web-tools.env
+ENV NO_DOWNLOADS=1
 COPY --from=planner /app/recipe.json recipe.json
 # Build dependency riêng để cache layer
 RUN cargo chef cook --release --recipe-path recipe.json -p mockhub-server

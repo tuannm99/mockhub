@@ -96,11 +96,14 @@ xuất ra `/api/...` JSON, type dùng chung hai phía). Mẫu hoàn chỉnh: tra
 | Sửa style (thêm/đổi class trong `rsx!`)   | Thêm Node + npm (chỉ để build CSS), rồi chạy `npm ci` một lần trong `crates/mockhub-web`.                  |
 
 ```sh
-cargo install dioxus-cli --version '^0.7' --locked   # `dx` (hoặc: curl -sSL https://dioxus.dev/install.sh | bash)
+scripts/web-tools.sh install   # target wasm32, dx và wasm-bindgen đúng phiên bản trong Cargo.lock, từ crates.io
+sudo apt install binaryen      # wasm-opt (macOS: brew install binaryen)
+export NO_DOWNLOADS=1          # dx dùng công cụ trong PATH, không tự tải từ GitHub
 ```
 
-Mạng private: mọi thứ cài từ crates.io (cargo) và, chỉ khi sửa style, npm registry. Không có CDN lúc chạy hay lúc build.
-`dx` lần đầu có thể tải thêm `wasm-bindgen`/`wasm-opt` từ GitHub — cần mirror hoặc cài sẵn nếu máy build không ra được internet.
+Mạng private: mọi thứ cài từ crates.io (cargo), gói hệ điều hành và, chỉ khi sửa style, npm registry. Không có CDN
+lúc chạy hay lúc build. Không đặt `NO_DOWNLOADS` thì `dx` tự tải `wasm-bindgen`/`wasm-opt` từ GitHub ở lần build đầu.
+Image Docker làm đúng như trên. Nâng `dioxus` trong `Cargo.lock` thì chạy lại `scripts/web-tools.sh install`.
 
 #### Chạy
 
@@ -129,7 +132,7 @@ Thứ tự tìm client (thư mục `public`): biến `DIOXUS_PUBLIC_PATH` → `<
 
 Trang đã nối dữ liệu thật: Home (địa chỉ để cắm app), **Mail** (lọc, đã đọc/chưa đọc, HTML trong `iframe sandbox`,
 văn bản, bản gốc, header, link, file đính kèm tải về được, xoá một thư hoặc xoá hết), **DNS** (record, lỗi giả lập có
-tỉ lệ, tra thử, log truy vấn), **SMS** và **HTTP mock** (thêm stub bằng JSON, nhật ký request). Tất cả tự làm mới
+tỉ lệ, tra thử, log truy vấn), **SMS** và **HTTP mock** (thêm stub bằng form theo ô hoặc JSON, nhật ký request). Tất cả tự làm mới
 mỗi 10 giây (`src/live.rs`).
 Dữ liệu đi qua server function trong `api.rs` và lưu qua `mockhub-storage` (xem mục "Storage").
 
@@ -218,8 +221,8 @@ chạy chung thì đặt admin token (mục "Xác thực"); muốn giới hạn 
 | `DELETE /v1/mail/messages` | xoá thư |
 | `GET /v1/mail/messages/{id}/attachments`, `/attachments/{index}` | liệt kê / tải file đính kèm (luôn `attachment`, `nosniff`, CSP `sandbox`) |
 | `DELETE /v1/mail/messages/{id}` | xoá một thư |
-| `GET/POST /v1/stubs`, `DELETE /v1/stubs[/{id}]`, `POST /v1/stubs/reset-hits` | stub của HTTP mock (mục dưới) |
-| `GET/DELETE /v1/http/requests?limit=` | nhật ký request tới cổng HTTP mock |
+| `GET/POST/PUT/DELETE /v1/stubs`, `GET/PUT/DELETE /v1/stubs/{id}`, `POST /v1/stubs/reset-hits` | stub của HTTP mock (mục dưới); `POST` nhận một stub hoặc mảng, `PUT` mảng thay toàn bộ |
+| `GET/DELETE /v1/http/requests?limit=&stubId=&unmatched=&method=&path=` | nhật ký request tới cổng HTTP mock |
 | `GET/DELETE /v1/sms/messages?limit=`, `DELETE /v1/sms/messages/{id}` | SMS đã nhận |
 | `DELETE /v1/reset` | xoá record, fault, log truy vấn, thư, stub, nhật ký request và SMS |
 
@@ -307,7 +310,16 @@ Cổng `[sms]` (8081). Hai cách gửi, cùng một kho tin (xem ở UI hoặc `
 ### HTTP mock
 
 Cổng `[http_mock]` (8082). App gọi vào đây; stub quyết định response. Dùng để thay origin, nơi nhận webhook, scanner
-giả hay `/.well-known/...` của một site. Một stub (JSON, thêm bằng UI hoặc `POST /v1/stubs`):
+giả hay `/.well-known/...` của một site. Thêm stub bằng form trên UI (method, đường dẫn, status, body, độ trễ), ô JSON
+trên UI, `POST /v1/stubs` hoặc file `http_mock.stubs_file`. Stub ngắn nhất:
+
+```sh
+curl -XPOST localhost:8053/v1/stubs -H 'content-type: application/json' \
+  -d '{"request": "GET /users/{id}", "response": {"json": {"id": "{{request.path.id}}"}}}'
+curl localhost:8082/users/7        # {"id":"7"}
+```
+
+Stub đầy đủ hơn (mọi khoá đều tuỳ chọn):
 
 ```json
 {
@@ -315,38 +327,59 @@ giả hay `/.well-known/...` của một site. Một stub (JSON, thêm bằng UI
   "priority": 0,
   "request": {
     "method": "POST",
-    "path": { "type": "template", "value": "/zones/{id}/scans" },
+    "path": "/zones/{id}/scans",
     "query": { "dry": "false" },
     "headers": { "x-api-key": "k" },
-    "body": { "contains": "scan", "json": [{ "path": "options.deep", "equals": true }] }
+    "body": { "json": { "options": { "deep": true } } }
   },
   "responses": [
     { "status": 503 },
-    { "status": 202, "headers": { "x-mock": "1" }, "body": "{\"zone\":\"{{request.path.id}}\"}", "delayMs": 100 }
+    { "status": 202, "headers": { "x-mock": "1" }, "json": { "zone": "{{request.path.id}}" }, "delayMs": 100 }
   ],
   "callback": { "url": "http://management-service:3000/internal/x", "method": "POST", "delayMs": 500, "body": "{{request.body}}" }
 }
 ```
 
-- **Khớp**: mọi điều kiện đã khai phải đúng; không khai thì khớp tất cả. `path.type`: `exact`, `prefix`, `regex`
-  (khớp cả chuỗi, `(?P<tên>..)` dùng được trong template) hoặc `template` (`{id}` khớp một đoạn, không chứa `/`).
-  Stub có `priority` cao thử trước; bằng nhau thì stub tạo sau thắng.
+- **Viết tắt** (đọc vào thì đổi thành dạng đầy đủ; REST và UI luôn trả dạng đầy đủ):
+
+  | Viết | Nghĩa |
+  |---|---|
+  | `"request": "POST /a/{id}"` | method + path; chỉ `"GET"` hay chỉ `"/a"` cũng được |
+  | `"path": "/a"`, `"/a/{id}"`, `"/static/*"` | `exact`, `template`, `prefix` (`/static/`) |
+  | `"response": {...}` | `"responses": [{...}]` |
+  | `"json": {...}` trong response | body JSON, `Content-Type: application/json` nếu chưa đặt |
+  | `"body": "abc"` trong request | `{"contains": "abc"}` |
+  | `"json": {"a": {"b": 1}}` trong `request.body` | body JSON có `a.b` = 1 (khớp một phần; mảng so theo chỉ số) |
+
+- **Khớp**: mọi điều kiện đã khai phải đúng; không khai thì khớp tất cả. `path` dạng đầy đủ `{"type", "value"}` với
+  `type`: `exact`, `prefix`, `regex` (khớp cả chuỗi, `(?P<tên>..)` dùng được trong template) hoặc `template` (`{id}`
+  khớp một đoạn, không chứa `/`). `request.body`: `contains`, `equals`, `json` (object mẫu như trên, hoặc danh sách
+  `[{"path": "a.b.0", "equals": 1}]`; không `equals` thì chỉ cần có). Stub có `priority` cao thử trước; bằng nhau thì
+  stub tạo sau thắng.
 - **Chuỗi response**: lần gọi thứ n nhận `responses[n]`, hết thì lặp cái cuối (test retry: 503, 503, 200).
   `POST /v1/stubs/reset-hits` hoặc nút "Chạy lại chuỗi response" đưa về đầu.
-- **Template** trong `body`, giá trị header và body callback: `{{request.method}}`, `{{request.path}}`,
-  `{{request.path.id}}`, `{{request.query.q}}`, `{{request.header.x-id}}`, `{{request.json.a.b.0}}`, `{{request.body}}`.
-  Khoá không có cho chuỗi rỗng; giá trị không được escape.
+- **Template** trong `body`, các chuỗi của `json`, giá trị header và body callback: `{{request.method}}`,
+  `{{request.path}}`, `{{request.path.id}}`, `{{request.query.q}}`, `{{request.header.x-id}}`, `{{request.json.a.b.0}}`,
+  `{{request.body}}`. Khoá không có cho chuỗi rỗng. Trong `body` giá trị không được escape; trong `json` giá trị luôn
+  nằm trong một chuỗi JSON nên JSON không hỏng (số vẫn ra dạng chuỗi: `"{{request.json.n}}"` -> `"5"`).
 - **Lỗi**: `delayMs` (tối đa 30000) trễ trước khi trả; `"fault": "timeout"` giữ kết nối 30 giây; `"fault": "reset"` gửi nửa body (đúng `Content-Length` đã khai) rồi cắt kết nối, client thấy lỗi giữa chừng.
 - **Callback**: sau khi trả response, mock gọi `url` (http/https) sau `delayMs` (tối đa 60000), timeout 10 giây, không
   theo redirect; lỗi chỉ được ghi log.
 - **Không khớp**: `404 {"error": {"code": "no_stub", "message": "...stub gần nhất là #3 \"tạo scan\": method khác"}}`.
 - **Nhật ký**: mọi request (kể cả không khớp) được ghi kèm stub khớp và status, giữ `http_mock.log_capacity` dòng,
-  đọc ở UI hoặc `GET /v1/http/requests`. Body request tối đa 1 MiB (`413` nếu quá).
-- **Tắt, sửa, thay**: UI có nút Tắt/Bật, Sửa; REST `PUT /v1/stubs/{id}` thay stub (bộ đếm về 0). Stub tắt (`"enabled": false`) không được thử.
-- **Body nhị phân**: `"bodyBase64"` thay cho `"body"` (không dùng cả hai).
+  đọc ở UI hoặc `GET /v1/http/requests`, lọc bằng `stubId=`, `unmatched=true`, `method=`, `path=` (đúng đường dẫn,
+  không tính query): test kiểm "app đã gọi đúng chưa" bằng một lệnh. Body request tối đa 1 MiB (`413` nếu quá).
+- **Nạp nhiều stub**: `POST /v1/stubs` nhận cả mảng; `PUT /v1/stubs` (mảng) thay toàn bộ stub, tiện nạp một kịch bản
+  trước mỗi test. Mảng được kiểm hết trước: sai một phần tử thì không lưu gì, lỗi ghi `[i]: lý do`.
+  `http_mock.stubs_file` (env `MOCKHUB__HTTP_MOCK__STUBS_FILE`, vd `config/stubs.example.json`) nạp mảng đó lúc khởi
+  động khi chưa có stub nào; file sai thì không khởi động.
+- **Tắt, sửa, thay**: UI có nút Tắt/Bật, Sửa (mở ô JSON); REST `GET`/`PUT /v1/stubs/{id}` đọc/thay stub (thay thì bộ
+  đếm về 0). Stub tắt (`"enabled": false`) không được thử. Form trên UI có nút "Sửa tiếp dạng JSON" để thêm chuỗi
+  response, callback hay lỗi.
+- **Body nhị phân**: `"bodyBase64"` thay cho `"body"`. `body`, `json`, `bodyBase64`, `bodyFile`: chỉ dùng một.
 - **Body từ file**: `"bodyFile": "users/1.json"` đọc file trong `http_mock.files_dir` lúc trả (sửa file là đổi response,
   không sửa stub); đường dẫn tương đối, không `..`, symlink ra ngoài thư mục bị từ chối; tối đa 10 MiB; `Content-Type`
-  đoán theo đuôi nếu stub không đặt. Không đặt `files_dir` thì `bodyFile` trả `500 body_file`. Không dùng cùng `body`/`bodyBase64`.
+  đoán theo đuôi nếu stub không đặt. Không đặt `files_dir` thì `bodyFile` trả `500 body_file`.
 - **Chậm dần**: `"drip": {"chunkBytes": 64, "intervalMs": 500}` gửi body từng đoạn (đoạn đầu ngay), `Content-Length`
   vẫn đúng: test timeout khi đọc body hay client đọc streaming. `chunkBytes` 1-65536, `intervalMs` 1-30000, tổng thời gian
   theo body đã biết tối đa 120 giây; không đi cùng `fault`.
