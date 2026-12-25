@@ -1,0 +1,21 @@
+[
+  {
+    "name": "health",
+    "request": "GET /health",
+    "response": { "json": { "ok": true } }
+  },
+  {
+    "name": "user theo id",
+    "request": "GET /users/{id}",
+    "response": { "json": { "id": "{{request.path.id}}", "name": "User {{request.path.id}}" } }
+  },
+  {
+    "name": "thanh toán: lỗi 2 lần rồi thành công",
+    "request": { "method": "POST", "path": "/payments", "body": { "json": { "currency": "VND" } } },
+    "responses": [
+      { "status": 503 },
+      { "status": 503 },
+      { "status": 201, "json": { "id": "pay_1", "amount": "{{request.json.amount}}" } }
+    ]
+  }
+]

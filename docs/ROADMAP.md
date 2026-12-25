@@ -103,7 +103,8 @@ Mục tiêu: nhận SMS qua API, xem được **số điện thoại + nội dun
 Mục tiêu: app của bạn gọi `http://localhost:8082/...` và nhận response bạn đã khai báo; xem lại request đã gọi để assert.
 
 **Mô hình** (kiểu WireMock):
-- ✅ **Stub** = điều kiện khớp + response. Khớp theo: method, đường dẫn (exact / prefix / regex / có tham số `{id}`), query, header, body (exact / chứa / JSON path).
+- ✅ **Stub** = điều kiện khớp + response. Khớp theo: method, đường dẫn (exact / prefix / regex / có tham số `{id}`), query, header, body (exact / chứa / JSON path / một phần object JSON).
+- ✅ **Viết tắt**: `"request": "POST /a/{id}"`, `"path": "/a"`, `"response": {...}`, `"json": {...}` (body JSON, mẫu không làm hỏng JSON).
 - ✅ Response: status, header, body (text, JSON, base64 hoặc **file** `bodyFile`), **độ trễ** (`delay_ms`), lỗi (`timeout`,
   `reset` cắt giữa body), **chậm dần** (`drip`: từng đoạn cách nhau một khoảng).
 - ✅ Ưu tiên khi nhiều stub cùng khớp (`priority`, mới hơn thắng); không stub nào khớp → `404` kèm gợi ý stub gần nhất.
@@ -112,8 +113,11 @@ Mục tiêu: app của bạn gọi `http://localhost:8082/...` và nhận respon
 
 **Cách cấu hình**
 - ✅ Mock server nghe **cổng riêng** (đề xuất `:8082`) để không đụng đường dẫn với UI; thêm `[http_mock]` vào config + bảng cổng.
-- ✅ UI: danh sách stub, thêm bằng JSON, xem, sửa, bật/tắt, xoá, nhật ký request. Chưa có form theo ô.
+- ✅ UI: **form theo ô** (method, đường dẫn, status, body, độ trễ; "Sửa tiếp dạng JSON"), ô JSON, xem, sửa, bật/tắt,
+  xoá, nhật ký request.
 - ✅ **REST admin cho code test** (`/v1/stubs`, `/v1/http/requests`, `DELETE /v1/reset`) — test cần tạo stub bằng code mà không bấm UI.
+  Nạp theo lô (`POST` mảng, `PUT` thay toàn bộ), `GET /v1/stubs/{id}`, lọc nhật ký (`stubId`, `unmatched`, `method`, `path`),
+  `http_mock.stubs_file` nạp kịch bản lúc khởi động.
   Đây là lúc `mockhub-api` có lý do tồn tại (xem Phase 5 / câu hỏi mở).
 - ✅ Test: tạo stub qua `Storage`, gọi mock server bằng `reqwest`, kiểm tra response, độ trễ và nhật ký.
 
@@ -123,22 +127,31 @@ Mục tiêu: app của bạn gọi `http://localhost:8082/...` và nhận respon
 - ✅ CI (`.github/workflows/ci.yml`: build, `cargo test`, `clippy -D warnings`, `fmt --check`, `npm run css:check`, build Docker).
 - ✅ Test tích hợp: chạy binary `mockhub` thật trên cổng trống, đi qua SMTP, DNS, HTTP mock, SMS và REST
   (`apps/mockhub-server/tests/whole_server.rs`).
-- ⬜ Postgres backend (khi cần): xem "Chuyển sang Postgres" trong [how-to](docs/how-to-implement.md). Câu hỏi mở 6.
+- ✅ Postgres backend tuỳ chọn (`postgres://`), SQLite vẫn mặc định. Bộ test chung `mockhub-storage/src/contract.rs`
+  chạy trên cả hai (Postgres khi có `MOCKHUB_TEST_POSTGRES_URL`, CI có service Postgres). Câu hỏi mở 6.
 - ✅ Quan sát: `MOCKHUB_LOG_FORMAT=json` cho log một dòng JSON mỗi sự kiện; `/health` ở cổng API và SMS. Metrics: chưa (tuỳ chọn).
 - ✅ Xác thực UI/API nếu hub chạy ngoài máy dev (admin token; chưa có TLS).
-- ⬜ Dọn nợ kỹ thuật (bên dưới).
+- ✅ Dọn nợ kỹ thuật (bên dưới).
 
-## Nợ kỹ thuật đã biết
+## Nợ kỹ thuật
 
-- `Routable` derive sinh mã mà rustc coi là không tới được: tắt bằng `#![allow(unreachable_code)]` ở `app.rs`.
-- `dx` lần đầu tải `wasm-bindgen`/`wasm-opt` từ GitHub: mạng private cần mirror hoặc cài sẵn.
-- Docker build chậm (compile server + wasm); cache dựa vào `cargo-chef`, đổi `Cargo.toml` là build lại nhiều.
+- ✅ `Routable` derive sinh mã rustc coi là không tới được: `allow(unreachable_code)` giờ chỉ phủ `route.rs` (chỉ có enum
+  route), không phủ component nào. Lỗi ở macro của Dioxus 0.7 (nhánh `CatchAll`); bỏ `allow` khi macro sửa.
+- ✅ `dx` tải `wasm-bindgen`/`wasm-opt` từ GitHub: `scripts/web-tools.sh install` cài `dx` và `wasm-bindgen` đúng phiên
+  bản trong `Cargo.lock` từ crates.io, `esbuild` (tarball npm registry, không cần Node), `wasm-opt` lấy từ gói
+  `binaryen`, `NO_DOWNLOADS=1` cấm `dx` tự tải. Dockerfile làm đúng như vậy (trước đó còn cài `dx` bản `^0.7` bất kỳ,
+  có thể lệch `dioxus`). `binaryen` của distro cũ quá thì wasm không được tối ưu (vẫn chạy, lớn hơn).
+- Còn lại: Docker build chậm (compile server + wasm); cache dựa vào `cargo-chef`, đổi `Cargo.toml` là build lại nhiều.
 
-## Câu hỏi mở (cần quyết định trước khi làm phase tương ứng)
+## Câu hỏi mở (đã chốt, 2026-12)
 
-1. **DNS**: tên không có record thì `NXDOMAIN` hay forward lên resolver thật? Có cần DNSSEC không (đề xuất: không)? (Phase 1)
-2. **Mail**: nhận mọi địa chỉ vào một hộp chung, hay hộp theo địa chỉ nhận? Có xác thực SMTP/IMAP/POP3 không (đề xuất: chấp nhận mọi user/pass)? Giới hạn kích thước mail/file đính kèm? (Phase 2)
-3. **SMS**: bắt chước body của provider nào để client đổi URL là dùng được? (Phase 3)
-4. **HTTP mock**: cổng riêng `:8082` có ổn không? Có cần proxy/record-replay không (hiện loại ra)? Khớp body mức nào là đủ (JSON path/regex)? (Phase 4)
-5. **`mockhub-api`**: dùng cho REST admin của HTTP mock (khuyến nghị) hay xoá crate? (Phase 4/5)
-6. **Postgres**: có thật sự cần không? SQLite đủ cho một hub chạy một instance. (Phase 5)
+1. **DNS**: tên mock không có trả `NXDOMAIN`; đặt `dns.upstream` thì hỏi resolver thật. Không DNSSEC.
+2. **Mail**: mỗi địa chỉ nhận là một hộp (user `*` đọc mọi thư); SMTP/IMAP/POP3 nhận mọi user/pass, có admin token
+   thì mật khẩu IMAP/POP3 là token; tối đa 10 MiB một thư, giữ `mail.capacity` thư.
+3. **SMS**: JSON riêng (`POST /`) và tương thích Twilio (`/2010-04-01/Accounts/{sid}/Messages.json`): SDK Twilio chỉ
+   cần đổi `base_url`.
+4. **HTTP mock**: cổng riêng `:8082`. Không proxy/record-replay. Khớp body: chứa, bằng, JSON path và một phần object
+   JSON; regex chỉ cho đường dẫn.
+5. **`mockhub-api`**: giữ, là REST admin của mọi service (DNS, mail, HTTP mock, SMS) và DoH.
+6. **Postgres**: có, là backend tuỳ chọn cho hub dùng chung nhiều instance hay cần DB có sẵn; SQLite vẫn mặc định
+   cho máy dev và một instance.

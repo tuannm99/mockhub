@@ -1,26 +1,39 @@
 use dioxus::prelude::*;
 
 use super::port;
-use crate::api::{self, RequestRow, StubRow};
-use crate::components::{Badge, Button, Card, Loading, PageHeader, Table, Tone};
+use crate::api::{self, RequestRow, SimpleStub, StubRow};
+use crate::components::{Badge, Button, Card, Loading, PageHeader, Select, Table, TextInput, Tone};
 use crate::live::{confirm, use_live};
 
-/// Ví dụ có sẵn trong ô nhập: khớp theo template, trả JSON dựng từ request, rồi gọi ngược một URL.
+/// Ví dụ có sẵn trong ô JSON: lỗi một lần rồi trả JSON dựng từ request, sau đó gọi ngược một URL.
 const SAMPLE: &str = r#"{
   "name": "tạo scan",
-  "request": {
-    "method": "POST",
-    "path": { "type": "template", "value": "/zones/{id}/scans" }
-  },
+  "request": "POST /zones/{id}/scans",
   "responses": [
     { "status": 503 },
-    { "status": 202, "body": "{\"zone\":\"{{request.path.id}}\"}" }
+    { "status": 202, "json": { "zone": "{{request.path.id}}" } }
   ],
   "callback": { "url": "http://host.docker.internal:3000/internal/ok", "delayMs": 500 }
 }"#;
 
 /// Là hằng chứ không viết thẳng trong `rsx!`: ở đó `{...}` là nội suy, còn `{{` bị đọc thành `{`.
-const HINT: &str = "path: exact, prefix, regex hoặc template ({id}). Response thứ n cho lần gọi thứ n, hết thì lặp cái cuối. Body hỗ trợ {{request.path.id}}, {{request.query.q}}, {{request.header.x}}, {{request.json.a.b}}, {{request.body}}.";
+const HINT: &str = "\"request\": \"POST /users/{id}\" ({id} khớp một đoạn, * ở cuối khớp tiền tố; regex: {\"type\": \"regex\", \"value\": ...}). \"response\" cho một response, \"responses\" cho chuỗi (lần gọi thứ n nhận cái thứ n, hết thì lặp cái cuối). \"json\" thay \"body\" khi trả JSON. Mẫu: {{request.path.id}}, {{request.query.q}}, {{request.header.x}}, {{request.json.a.b}}, {{request.body}}.";
+
+const BODY_HINT: &str = "Body: JSON object/mảng thì trả JSON, chữ thường thì trả văn bản. Dùng được {{request.path.id}}, {{request.query.q}}, {{request.json.a.b}}...";
+
+const PATH_PLACEHOLDER: &str = "/users/{id} (trống = mọi đường dẫn)";
+const BODY_PLACEHOLDER: &str = r#"{"id": "{{request.path.id}}"}"#;
+
+const METHODS: [&str; 8] = [
+    "mọi method",
+    "GET",
+    "POST",
+    "PUT",
+    "PATCH",
+    "DELETE",
+    "HEAD",
+    "OPTIONS",
+];
 
 fn status_tone(status: u16) -> Tone {
     match status {
@@ -43,6 +56,8 @@ pub fn HttpPage() -> Element {
     let mut opened = use_signal(|| None::<i64>);
     // Đang sửa stub nào (None = thêm mới).
     let mut editing = use_signal(|| None::<i64>);
+    // Form theo ô hay ô JSON; sửa stub luôn dùng JSON.
+    let mut raw = use_signal(|| false);
     let ports = (overview.data)().unwrap_or_default().ports;
     let subtitle = format!(
         "App gọi vào cổng {} và nhận response của stub khớp đầu tiên; mọi request đều được ghi lại.",
@@ -68,33 +83,49 @@ pub fn HttpPage() -> Element {
             div { role: "alert", class: "alert alert-error whitespace-pre-wrap", "Lỗi: {text}" }
         }
         Card { title: if editing().is_some() { "Sửa stub" } else { "Thêm stub" },
-            form {
-                class: "flex flex-col gap-2",
-                onsubmit: move |e| async move {
-                    e.prevent_default();
-                    let result = match editing() {
-                        Some(id) => api::update_stub(id, draft()).await,
-                        None => api::add_stub(draft()).await,
-                    };
-                    if result.is_ok() {
-                        editing.set(None);
-                    }
-                    done.call(result);
-                },
-                textarea {
-                    class: "textarea textarea-bordered h-64 w-full font-mono text-sm",
-                    aria_label: "Stub dạng JSON",
-                    spellcheck: "false",
-                    value: "{draft}",
-                    oninput: move |e| draft.set(e.value()),
+            if editing().is_none() {
+                div { role: "tablist", class: "tabs tabs-box w-fit",
+                    button { role: "tab", r#type: "button", class: if raw() { "tab" } else { "tab tab-active" }, onclick: move |_| raw.set(false), "Form" }
+                    button { role: "tab", r#type: "button", class: if raw() { "tab tab-active" } else { "tab" }, onclick: move |_| raw.set(true), "JSON" }
                 }
-                p { class: "text-xs opacity-60", "{HINT}" }
-                div { class: "flex gap-2",
-                    Button { r#type: "submit", if editing().is_some() { "Lưu thay đổi" } else { "Thêm stub" } }
-                    if editing().is_some() {
-                        Button { ghost: true, r#type: "button", onclick: move |_| { editing.set(None); draft.set(SAMPLE.to_owned()); }, "Hủy sửa" }
+            }
+            if !raw() && editing().is_none() {
+                SimpleForm {
+                    ondone: done,
+                    onjson: move |json: String| {
+                        draft.set(json);
+                        raw.set(true);
+                    },
+                }
+            } else {
+                form {
+                    class: "flex flex-col gap-2",
+                    onsubmit: move |e| async move {
+                        e.prevent_default();
+                        let result = match editing() {
+                            Some(id) => api::update_stub(id, draft()).await,
+                            None => api::add_stub(draft()).await,
+                        };
+                        if result.is_ok() {
+                            editing.set(None);
+                        }
+                        done.call(result);
+                    },
+                    textarea {
+                        class: "textarea textarea-bordered h-64 w-full font-mono text-sm",
+                        aria_label: "Stub dạng JSON",
+                        spellcheck: "false",
+                        value: "{draft}",
+                        oninput: move |e| draft.set(e.value()),
                     }
-                    Button { ghost: true, r#type: "button", onclick: move |_| draft.set(SAMPLE.to_owned()), "Điền ví dụ" }
+                    p { class: "text-xs opacity-60", "{HINT}" }
+                    div { class: "flex gap-2",
+                        Button { r#type: "submit", if editing().is_some() { "Lưu thay đổi" } else { "Thêm stub" } }
+                        if editing().is_some() {
+                            Button { ghost: true, r#type: "button", onclick: move |_| { editing.set(None); draft.set(SAMPLE.to_owned()); }, "Hủy sửa" }
+                        }
+                        Button { ghost: true, r#type: "button", onclick: move |_| draft.set(SAMPLE.to_owned()), "Điền ví dụ" }
+                    }
                 }
             }
         }
@@ -122,6 +153,7 @@ pub fn HttpPage() -> Element {
                             onedit: move |_| {
                                 draft.set(s.json.clone());
                                 editing.set(Some(s.id));
+                                raw.set(true);
                             },
                         }
                     }
@@ -139,6 +171,81 @@ pub fn HttpPage() -> Element {
                     for r in data.requests {
                         RequestLine { key: "{r.id}", request: r.clone(), open: opened() == Some(r.id), ontoggle: move |id: i64| opened.set(if opened() == Some(id) { None } else { Some(id) }) }
                     }
+                }
+            }
+        }
+    }
+}
+
+/// Stub một response, đủ cho phần lớn trường hợp. Chuỗi response, callback, lỗi: "Sửa tiếp dạng JSON".
+#[component]
+fn SimpleForm(ondone: Callback<Result<()>>, onjson: EventHandler<String>) -> Element {
+    let mut form = use_signal(|| SimpleStub {
+        method: "GET".to_owned(),
+        status: "200".to_owned(),
+        ..SimpleStub::default()
+    });
+    let mut failed = use_signal(|| None::<String>);
+    // Giá trị gửi đi: "mọi method" là để trống.
+    let sent = move || {
+        let mut f = form();
+        if f.method == METHODS[0] {
+            f.method.clear();
+        }
+        f
+    };
+    rsx! {
+        form {
+            class: "flex flex-col gap-2",
+            onsubmit: move |e| async move {
+                e.prevent_default();
+                let result = api::add_simple_stub(sent()).await;
+                if result.is_ok() {
+                    form.with_mut(|f| {
+                        f.name.clear();
+                        f.path.clear();
+                        f.body.clear();
+                    });
+                }
+                ondone.call(result);
+            },
+            div { class: "flex flex-wrap items-center gap-2",
+                Select {
+                    label: "method",
+                    value: if form().method.is_empty() { METHODS[0].to_owned() } else { form().method },
+                    options: METHODS.to_vec(),
+                    onchange: move |v: String| form.with_mut(|f| f.method = v),
+                }
+                TextInput { placeholder: PATH_PLACEHOLDER, value: form().path, oninput: move |v| form.with_mut(|f| f.path = v) }
+                TextInput { placeholder: "status (200)", value: form().status, oninput: move |v| form.with_mut(|f| f.status = v) }
+                TextInput { placeholder: "trễ ms (0)", value: form().delay_ms, oninput: move |v| form.with_mut(|f| f.delay_ms = v) }
+                TextInput { placeholder: "tên (tuỳ chọn)", value: form().name, oninput: move |v| form.with_mut(|f| f.name = v) }
+            }
+            textarea {
+                class: "textarea textarea-bordered h-32 w-full font-mono text-sm",
+                aria_label: "Body của response",
+                placeholder: BODY_PLACEHOLDER,
+                spellcheck: "false",
+                value: "{form().body}",
+                oninput: move |e| form.with_mut(|f| f.body = e.value()),
+            }
+            p { class: "text-xs opacity-60", "{BODY_HINT}" }
+            if let Some(text) = failed() {
+                div { role: "alert", class: "alert alert-error", "Lỗi: {text}" }
+            }
+            div { class: "flex gap-2",
+                Button { r#type: "submit", "Thêm stub" }
+                Button { ghost: true, r#type: "button",
+                    onclick: move |_| async move {
+                        match api::simple_stub_json(sent()).await {
+                            Ok(json) => {
+                                failed.set(None);
+                                onjson.call(json);
+                            }
+                            Err(e) => failed.set(Some(e.to_string())),
+                        }
+                    },
+                    "Sửa tiếp dạng JSON"
                 }
             }
         }

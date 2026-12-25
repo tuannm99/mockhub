@@ -139,6 +139,20 @@ pub struct RequestRow {
     pub status: u16,
 }
 
+/// Stub một response từ form theo ô. Số để dạng chữ để server báo lỗi rõ khi nhập sai.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SimpleStub {
+    pub name: String,
+    /// Trống = mọi method.
+    pub method: String,
+    /// Trống = mọi đường dẫn; `{id}` khớp một đoạn, `*` ở cuối khớp tiền tố.
+    pub path: String,
+    pub status: String,
+    /// JSON object/mảng thì trả là JSON (mẫu `{{...}}` trong chuỗi vẫn chạy), còn lại là văn bản.
+    pub body: String,
+    pub delay_ms: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HttpDashboard {
     pub stubs: Vec<StubRow>,
@@ -442,25 +456,96 @@ pub async fn http_dashboard() -> Result<HttpDashboard> {
     Ok(HttpDashboard { stubs, requests })
 }
 
-/// `json`: một stub (xem form trên trang). Cùng bộ kiểm tra với REST.
-#[post("/api/http/stubs")]
-pub async fn add_stub(json: String) -> Result<()> {
+#[cfg(feature = "server")]
+fn bad(message: impl Into<String>) -> std::io::Error {
+    std::io::Error::other(message.into())
+}
+
+/// Đọc, kiểm và lưu một stub; cùng bộ kiểm tra với REST.
+#[cfg(feature = "server")]
+async fn save_stub(value: serde_json::Value) -> Result<()> {
     let spec: mockhub_core::domain::http::NewStub =
-        serde_json::from_str(&json).map_err(|e| std::io::Error::other(format!("JSON sai: {e}")))?;
+        serde_json::from_value(value).map_err(|e| bad(format!("JSON sai: {e}")))?;
     let spec = mockhub_http::validate::validate(spec)?;
     let storage = crate::server::storage()?;
     if storage.list_stubs().await?.len() >= mockhub_http::validate::MAX_STUBS {
-        return Err(std::io::Error::other("đã đủ số stub tối đa, xoá bớt trước khi thêm").into());
+        return Err(bad("đã đủ số stub tối đa, xoá bớt trước khi thêm").into());
     }
     storage.create_stub(spec).await?;
     Ok(())
+}
+
+/// Dạng viết tắt của stub mà form điền ra; giống hệt thứ người dùng tự gõ được trong ô JSON.
+#[cfg(feature = "server")]
+fn simple_value(f: &SimpleStub) -> Result<serde_json::Value> {
+    use serde_json::{Value, json};
+    let status: u16 = match f.status.trim() {
+        "" => 200,
+        s => s
+            .parse()
+            .map_err(|_| bad(format!("status {s:?} không phải số")))?,
+    };
+    let delay: u64 = match f.delay_ms.trim() {
+        "" => 0,
+        s => s
+            .parse()
+            .map_err(|_| bad(format!("độ trễ {s:?} không phải số mili giây")))?,
+    };
+    let mut request = serde_json::Map::new();
+    if !f.method.trim().is_empty() {
+        request.insert("method".into(), json!(f.method.trim()));
+    }
+    if !f.path.trim().is_empty() {
+        request.insert("path".into(), json!(f.path.trim()));
+    }
+    let mut response = serde_json::Map::new();
+    response.insert("status".into(), json!(status));
+    let body = f.body.trim();
+    match serde_json::from_str::<Value>(body) {
+        Ok(v @ (Value::Object(_) | Value::Array(_))) => {
+            response.insert("json".into(), v);
+        }
+        _ if !body.is_empty() => {
+            response.insert("body".into(), json!(f.body));
+        }
+        _ => {}
+    }
+    if delay > 0 {
+        response.insert("delayMs".into(), json!(delay));
+    }
+    let mut stub = serde_json::Map::new();
+    if !f.name.trim().is_empty() {
+        stub.insert("name".into(), json!(f.name.trim()));
+    }
+    stub.insert("request".into(), Value::Object(request));
+    stub.insert("response".into(), Value::Object(response));
+    Ok(Value::Object(stub))
+}
+
+/// `json`: một stub (dạng đầy đủ hoặc viết tắt). Cùng bộ kiểm tra với REST.
+#[post("/api/http/stubs")]
+pub async fn add_stub(json: String) -> Result<()> {
+    let value = serde_json::from_str(&json).map_err(|e| bad(format!("JSON sai: {e}")))?;
+    save_stub(value).await
+}
+
+/// Thêm stub từ form theo ô.
+#[post("/api/http/stubs/simple")]
+pub async fn add_simple_stub(form: SimpleStub) -> Result<()> {
+    save_stub(simple_value(&form)?).await
+}
+
+/// JSON của stub mà form sẽ tạo, để sửa tiếp trong ô JSON (thêm chuỗi response, callback...).
+#[post("/api/http/stubs/simple/json")]
+pub async fn simple_stub_json(form: SimpleStub) -> Result<String> {
+    Ok(serde_json::to_string_pretty(&simple_value(&form)?).unwrap_or_default())
 }
 
 /// Thay stub `id` bằng `json` (đưa bộ đếm về 0). Cùng bộ kiểm tra với thêm mới.
 #[post("/api/http/stubs/update")]
 pub async fn update_stub(id: i64, json: String) -> Result<()> {
     let spec: mockhub_core::domain::http::NewStub =
-        serde_json::from_str(&json).map_err(|e| std::io::Error::other(format!("JSON sai: {e}")))?;
+        serde_json::from_str(&json).map_err(|e| bad(format!("JSON sai: {e}")))?;
     let spec = mockhub_http::validate::validate(spec)?;
     if crate::server::storage()?
         .update_stub(id, spec)
@@ -590,6 +675,60 @@ impl From<mockhub_core::domain::dns::DnsQuery> for DnsQuery {
             rcode: e.rcode,
             answers: e.answers,
             source: e.source,
+        }
+    }
+}
+
+#[cfg(all(test, feature = "server"))]
+mod tests {
+    use super::*;
+
+    fn stub(f: SimpleStub) -> mockhub_core::domain::http::NewStub {
+        let spec = serde_json::from_value(simple_value(&f).unwrap()).unwrap();
+        mockhub_http::validate::validate(spec).unwrap()
+    }
+
+    #[test]
+    fn the_form_makes_the_same_stub_as_the_json() {
+        let s = stub(SimpleStub {
+            name: " users ".into(),
+            method: "get".into(),
+            path: "/users/{id}".into(),
+            status: "201".into(),
+            body: r#"{"id": "{{request.path.id}}"}"#.into(),
+            delay_ms: "50".into(),
+        });
+        assert_eq!(s.name, "users");
+        assert_eq!(s.request.method.as_deref(), Some("GET"));
+        let r = &s.responses[0];
+        assert_eq!((r.status, r.delay_ms), (201, 50));
+        assert_eq!(
+            r.json,
+            Some(serde_json::json!({"id": "{{request.path.id}}"}))
+        );
+        assert!(r.body.is_empty());
+
+        let text = stub(SimpleStub {
+            body: "pong".into(),
+            ..SimpleStub::default()
+        });
+        assert_eq!(text.request.method, None, "empty means any method");
+        assert_eq!(text.request.path, None);
+        assert_eq!(text.responses[0].status, 200);
+        assert_eq!(text.responses[0].body, "pong");
+        assert_eq!(text.responses[0].json, None);
+
+        for bad in [
+            SimpleStub {
+                status: "abc".into(),
+                ..SimpleStub::default()
+            },
+            SimpleStub {
+                delay_ms: "-1".into(),
+                ..SimpleStub::default()
+            },
+        ] {
+            assert!(simple_value(&bad).is_err());
         }
     }
 }

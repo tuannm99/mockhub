@@ -110,3 +110,23 @@ pub fn Table(head: Vec<&'static str>, children: Element) -> Element {
         }
     }
 }
+
+/// Danh sách chọn; `label` cho trình đọc màn hình (không có nhãn hiện).
+#[component]
+pub fn Select(
+    label: &'static str,
+    value: String,
+    options: Vec<&'static str>,
+    onchange: EventHandler<String>,
+) -> Element {
+    rsx! {
+        select {
+            class: "select select-bordered w-auto",
+            aria_label: label,
+            onchange: move |e| onchange.call(e.value()),
+            for option in options {
+                option { value: option, selected: value == option, "{option}" }
+            }
+        }
+    }
+}

@@ -64,6 +64,12 @@ pub fn router(storage: Arc<dyn Storage>, cfg: &HttpMockConfig) -> Router {
 }
 
 pub async fn run(host: &str, cfg: &HttpMockConfig, storage: Arc<dyn Storage>) -> Result<()> {
+    if let Some(path) = cfg.stubs_file.as_deref().filter(|p| !p.trim().is_empty()) {
+        let loaded = crate::seed(storage.as_ref(), path)
+            .await
+            .map_err(std::io::Error::other)?;
+        tracing::info!("http mock stubs {path}: {loaded} stub");
+    }
     let listener = tokio::net::TcpListener::bind(format!("{host}:{}", cfg.port)).await?;
     tracing::info!("http mock listening on http://{host}:{}", cfg.port);
     axum::serve(listener, router(storage, cfg)).await?;
@@ -222,7 +228,12 @@ fn build(
             .decode(b.trim())
             .ok()
     });
-    let body = render(&spec.body, req, captures);
+    let json = spec
+        .json
+        .as_ref()
+        .map(|v| crate::template::render_json(v, req, captures).to_string());
+    let is_json = json.is_some();
+    let body = json.unwrap_or_else(|| render(&spec.body, req, captures));
     let headers: Vec<(String, String)> = spec
         .headers
         .iter()
@@ -278,7 +289,7 @@ fn build(
             }
         }
         if !has_type {
-            let json = matches!(body.trim_start().chars().next(), Some('{' | '['));
+            let json = is_json || matches!(body.trim_start().chars().next(), Some('{' | '['));
             let kind = match &file {
                 Some(name) => type_of_file(name),
                 None if json => "application/json",

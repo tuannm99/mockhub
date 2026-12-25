@@ -123,6 +123,18 @@ fn response(i: usize, r: &StubResponse) -> Result<StubResponse, StubError> {
             Err(e) => return bad(format!("{at}.bodyBase64 không phải base64: {e}")),
         }
     }
+    let mut json_len = 0;
+    if let Some(value) = &r.json {
+        if !r.body.is_empty() || r.body_base64.is_some() || r.body_file.is_some() {
+            return bad(format!(
+                "{at}: chỉ dùng một trong body, json, bodyBase64 và bodyFile"
+            ));
+        }
+        json_len = value.to_string().len();
+        if json_len > MAX_BODY_BYTES {
+            return bad(format!("{at}.json quá {MAX_BODY_BYTES} byte"));
+        }
+    }
     if let Some(file) = &r.body_file {
         if !r.body.is_empty() || r.body_base64.is_some() {
             return bad(format!(
@@ -149,6 +161,7 @@ fn response(i: usize, r: &StubResponse) -> Result<StubResponse, StubError> {
         let known = r
             .body
             .len()
+            .max(json_len)
             .max(r.body_base64.as_ref().map_or(0, |b| b.len() * 3 / 4));
         let chunks = known.div_ceil(drip.chunk_bytes) as u64;
         if chunks.saturating_sub(1).saturating_mul(drip.interval_ms) > MAX_DRIP_TOTAL_MS {
@@ -356,6 +369,16 @@ mod tests {
             assert!(one(serde_json::json!({"bodyFile": bad})).is_err(), "{bad}");
         }
         assert!(one(serde_json::json!({"bodyFile": "a.json", "body": "x"})).is_err());
+        assert!(one(serde_json::json!({"json": {"a": 1}})).is_ok());
+        for other in [
+            serde_json::json!({"json": 1, "body": "x"}),
+            serde_json::json!({"json": 1, "bodyBase64": "eA=="}),
+            serde_json::json!({"json": 1, "bodyFile": "a.json"}),
+        ] {
+            assert!(one(other.clone()).is_err(), "{other}");
+        }
+        let big = "x".repeat(MAX_BODY_BYTES);
+        assert!(one(serde_json::json!({"json": [big]})).is_err());
         assert!(
             one(serde_json::json!({"body": "x", "drip": {"chunkBytes": 1, "intervalMs": 10}}))
                 .is_ok()

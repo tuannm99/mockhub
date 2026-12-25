@@ -595,3 +595,109 @@ async fn truncate_and_malformed_faults_over_doh_json() {
     let (status, _) = call(&app, "GET", "/resolve?name=bad.test&type=A", None).await;
     assert_eq!(status, StatusCode::BAD_GATEWAY);
 }
+
+#[tokio::test]
+async fn stubs_load_as_a_batch_or_a_whole_scenario_and_the_log_filters() {
+    let (app, storage) = app().await;
+    let (status, made) = call(
+        &app,
+        "POST",
+        "/v1/stubs",
+        Some(json!([{"request": "GET /a"}, {"request": "GET /b", "response": {"status": 204}}])),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    let ids: Vec<i64> = made["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(ids.len(), 2);
+    let (status, one) = call(&app, "GET", &format!("/v1/stubs/{}", ids[1]), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        one["data"]["request"]["path"]["type"], "exact",
+        "stored in full"
+    );
+    assert_eq!(one["data"]["responses"][0]["status"], 204);
+    assert_eq!(
+        call(&app, "GET", "/v1/stubs/999999", None).await.0,
+        StatusCode::NOT_FOUND
+    );
+
+    // One bad item: nothing is saved, the error names it.
+    let (status, got) = call(
+        &app,
+        "POST",
+        "/v1/stubs",
+        Some(json!([{"request": "GET /c"}, {"request": "FETCH /d"}])),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        got["error"]["message"].as_str().unwrap().starts_with("[1]"),
+        "{got}"
+    );
+    assert_eq!(storage.list_stubs().await.unwrap().len(), 2);
+
+    // PUT replaces everything, and only takes an array.
+    assert_eq!(
+        call(&app, "PUT", "/v1/stubs", Some(json!({"request": "GET /x"})))
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    let (status, replaced) = call(
+        &app,
+        "PUT",
+        "/v1/stubs",
+        Some(json!([{"name": "only", "request": "/x"}])),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{replaced}");
+    let stubs = storage.list_stubs().await.unwrap();
+    assert_eq!(stubs.len(), 1);
+    assert_eq!(stubs[0].spec.name, "only");
+    let only = stubs[0].id;
+
+    for (method, url, stub_id) in [
+        ("GET", "/x?q=1", Some(only)),
+        ("POST", "/x", Some(only)),
+        ("GET", "/nope", None),
+    ] {
+        storage
+            .record_request(
+                mockhub_core::domain::http::NewRecordedRequest {
+                    method: method.into(),
+                    url: url.into(),
+                    headers: Default::default(),
+                    body: String::new(),
+                    stub_id,
+                    status: if stub_id.is_some() { 200 } else { 404 },
+                },
+                100,
+            )
+            .await
+            .unwrap();
+    }
+    async fn count(app: &Router, query: &str) -> usize {
+        call(app, "GET", &format!("/v1/http/requests{query}"), None)
+            .await
+            .1["data"]
+            .as_array()
+            .unwrap()
+            .len()
+    }
+    assert_eq!(count(&app, "").await, 3);
+    assert_eq!(count(&app, &format!("?stubId={only}")).await, 2);
+    assert_eq!(count(&app, "?unmatched=true").await, 1);
+    assert_eq!(count(&app, "?method=get").await, 2);
+    assert_eq!(
+        count(&app, "?path=/x").await,
+        2,
+        "the query string is not part of the path"
+    );
+    assert_eq!(count(&app, "?path=/x&method=POST").await, 1);
+    assert_eq!(count(&app, "?path=/x&limit=1").await, 1);
+}

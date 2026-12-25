@@ -12,8 +12,8 @@ services:
       - "${MOCKHUB_DNS_HOST_PORT:-5353}:5353/udp"   # dns (5353 trên host thường bị mDNS chiếm: đặt 15353)
       - "${MOCKHUB_DNS_HOST_PORT:-5353}:5353/tcp"
     environment:
-      # SQLite (file trong volume). Đổi backend: xem hướng dẫn ở crates/mockhub-storage/src/lib.rs
-      MOCKHUB__DATABASE__URL: sqlite:///data/mockhub.db
+      # SQLite (file trong volume). Postgres: đặt MOCKHUB_DATABASE_URL=postgres://user:pass@host:5432/db
+      MOCKHUB__DATABASE__URL: ${MOCKHUB_DATABASE_URL:-sqlite:///data/mockhub.db}
       RUST_LOG: info
       # Đặt trên instance dùng chung; rỗng = không xác thực.
       MOCKHUB__AUTH__ADMIN_TOKEN: ${MOCKHUB_ADMIN_TOKEN:-}

@@ -26,7 +26,7 @@ thiserror = "2"
 anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
-sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "uuid", "chrono", "migrate", "macros"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "postgres", "uuid", "chrono", "migrate", "macros"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 async-trait = "0.1"
 base64 = "0.22"

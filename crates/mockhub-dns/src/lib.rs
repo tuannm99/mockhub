@@ -81,19 +81,6 @@ pub(crate) fn fault_hits(rate: u8, roll: u8) -> bool {
     roll < rate
 }
 
-#[cfg(test)]
-mod rate_tests {
-    use super::fault_hits;
-
-    #[test]
-    fn a_rate_is_a_percentage_of_the_rolls() {
-        assert!((0..100).all(|r| fault_hits(100, r)), "100 always hits");
-        assert!((0..100).all(|r| !fault_hits(0, r)), "0 never hits");
-        assert_eq!((0..100).filter(|r| fault_hits(30, *r)).count(), 30);
-        assert!(fault_hits(1, 0) && !fault_hits(1, 1));
-    }
-}
-
 /// Storage + resolver thật (nếu có).
 #[derive(Clone)]
 pub struct Engine {
@@ -232,4 +219,17 @@ pub async fn run(host: &str, cfg: &DnsConfig, storage: Arc<dyn Storage>) -> Resu
         server::serve_tcp(tcp, engine)
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod rate_tests {
+    use super::fault_hits;
+
+    #[test]
+    fn a_rate_is_a_percentage_of_the_rolls() {
+        assert!((0..100).all(|r| fault_hits(100, r)), "100 always hits");
+        assert!((0..100).all(|r| !fault_hits(0, r)), "0 never hits");
+        assert_eq!((0..100).filter(|r| fault_hits(30, *r)).count(), 30);
+        assert!(fault_hits(1, 0) && !fault_hits(1, 1));
+    }
 }

@@ -47,9 +47,33 @@ pub struct ServerConfig {
     pub port: u16,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+/// `sqlite://data/mockhub.db`, `sqlite::memory:` hoặc `postgres://user:pass@host/db`.
+#[derive(Clone, Deserialize)]
 pub struct DatabaseConfig {
     pub url: String,
+}
+
+/// Không để mật khẩu trong url Postgres lọt vào log khi in cả `Config`.
+impl std::fmt::Debug for DatabaseConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DatabaseConfig")
+            .field("url", &redact_password(&self.url))
+            .finish()
+    }
+}
+
+/// `scheme://user:pass@host` -> `scheme://user:***@host`; url không có mật khẩu giữ nguyên.
+fn redact_password(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_owned();
+    };
+    let Some((userinfo, host)) = rest.rsplit_once('@') else {
+        return url.to_owned();
+    };
+    match userinfo.split_once(':') {
+        Some((user, _)) => format!("{scheme}://{user}:***@{host}"),
+        None => url.to_owned(),
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -119,6 +143,9 @@ pub struct HttpMockConfig {
     /// Thư mục chứa file mà stub trả bằng `bodyFile`. Trống = tắt `bodyFile`.
     #[serde(default)]
     pub files_dir: Option<String>,
+    /// File JSON (mảng stub, cùng dạng `POST /v1/stubs`) nạp lúc khởi động khi chưa có stub nào.
+    #[serde(default)]
+    pub stubs_file: Option<String>,
 }
 
 impl Default for HttpMockConfig {
@@ -128,6 +155,7 @@ impl Default for HttpMockConfig {
             port: default_http_mock_port(),
             log_capacity: default_http_log_capacity(),
             files_dir: None,
+            stubs_file: None,
         }
     }
 }
@@ -254,6 +282,19 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_database_password_is_not_printed() {
+        let db = |url: &str| format!("{:?}", DatabaseConfig { url: url.into() });
+        let printed = db("postgres://mock:s3cret@db:5432/mockhub");
+        assert!(!printed.contains("s3cret"), "{printed}");
+        assert!(
+            printed.contains("postgres://mock:***@db:5432/mockhub"),
+            "{printed}"
+        );
+        assert!(db("sqlite://data/mockhub.db").contains("sqlite://data/mockhub.db"));
+        assert!(db("postgres://mock@db/m").contains("postgres://mock@db/m"));
+    }
+
     use super::*;
 
     fn base() -> Config {
